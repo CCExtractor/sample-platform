@@ -165,6 +165,11 @@ class TestControllers(BaseTestCase):
         self.assertEqual(response.status_code, 404)
         self.assert_template_used('test/test_not_found.html')
 
+    def test_latest_commit_info_unknown_platform(self):
+        """Test that an unknown platform returns 404 instead of a server error."""
+        response = self.app.test_client().get('/test/master/invalid')
+        self.assertEqual(response.status_code, 404)
+
     def test_ccextractor_version_not_found(self):
         """Test View for CCExtractor Test if test won't be found."""
         response = self.app.test_client().get('/test/ccextractor/0.8494')

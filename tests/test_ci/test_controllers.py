@@ -2568,13 +2568,23 @@ class TestControllers(BaseTestCase):
         mock_g.db.commit.assert_called_once_with()
         mock_log.error.assert_called_once()
 
-    def test_in_maintenance_mode_ValueError(self):
+    def test_in_maintenance_mode_invalid_platform(self):
         """Test in_maintenance_mode function with invalid platform."""
         with self.app.test_client() as c:
-            response = c.post(
-                '/maintenance/invalid')
+            response = c.get('/maintenance-mode/invalid')
 
-        self.assertIsNotNone(response.data, b'ERROR')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b'ERROR')
+
+    def test_toggle_maintenance_invalid_platform(self):
+        """Test toggle_maintenance function with invalid platform."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        with self.app.test_client() as c:
+            c.post("/account/login", data=self.create_login_form_data(self.user.email, self.user.password))
+            response = c.get('/toggle_maintenance/invalid/True')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, {'status': 'failed', 'message': 'Platform Not found'})
 
     def test_in_maintenance_mode_linux(self):
         """Test in_maintenance_mode function with linux platform."""

@@ -9,7 +9,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import joinedload, selectinload
 
 from decorators import template_renderer
-from exceptions import TestNotFoundException
+from exceptions import EnumParsingException, TestNotFoundException
 from mod_auth.controllers import check_access_rights, login_required
 from mod_auth.models import Role
 from mod_ci.models import GcpInstance
@@ -311,7 +311,7 @@ def latest_commit_info(platform):
     """
     try:
         platform = TestPlatform.from_string(platform)
-    except ValueError:
+    except EnumParsingException:
         g.log.critical(f"platform {platform} is not supported!")
         abort(404)
     # Look up the hash of the latest commit

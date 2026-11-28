@@ -34,6 +34,7 @@ from werkzeug.utils import secure_filename
 
 from database import DeclEnum, create_session
 from decorators import get_menu_entries, template_renderer
+from exceptions import EnumParsingException
 from mod_auth.controllers import check_access_rights, login_required
 from mod_auth.models import Role
 from mod_ci import comparison
@@ -3308,7 +3309,7 @@ def toggle_maintenance(platform, status):
                 message = f'{platform.description} in maintenance? {"Yes" if disabled else "No"}'
             else:
                 message = 'Failed to update maintenance mode'
-    except ValueError:
+    except EnumParsingException:
         pass
 
     return jsonify({
@@ -3329,7 +3330,7 @@ def in_maintenance_mode(platform):
     """
     try:
         platform = TestPlatform.from_string(platform)
-    except ValueError:
+    except EnumParsingException:
         return 'ERROR'
 
     status = MaintenanceMode.query.filter(MaintenanceMode.platform == platform).first()

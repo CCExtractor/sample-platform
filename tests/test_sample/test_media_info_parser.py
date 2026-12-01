@@ -107,6 +107,35 @@ class TestMediaInfoFetcher(BaseTestCase):
 
         MOCK_MediaInfoFetcher._process_track.assert_called_once_with('track1')
 
+    def test__process_tracks_single_track(self):
+        """Test _process_tracks parses a lone track, which xmltodict returns as a mapping."""
+        fetcher = MediaInfoFetcher.__new__(MediaInfoFetcher)
+        fetcher.parsed = False
+        fetcher.general_track = {}
+        track = {'@type': 'General', 'Format': 'MPEG-4', 'FileSize': '1048576'}
+        fetcher.media_info = {'media': {'track': track}}
+
+        MediaInfoFetcher._process_tracks(fetcher)
+
+        self.assertEqual(fetcher.general_track, {'Format': 'MPEG-4', 'FileSize': '1.0 MB'})
+
+    def test__process_tracks_multiple_tracks(self):
+        """Test _process_tracks parses every track when xmltodict returns a list."""
+        fetcher = MediaInfoFetcher.__new__(MediaInfoFetcher)
+        fetcher.parsed = False
+        fetcher.general_track = {}
+        fetcher.video_tracks = []
+        tracks = [
+            {'@type': 'General', 'Format': 'MPEG-4', 'FileSize': '1048576'},
+            {'@type': 'Video', 'ID': '1', 'Format': 'AVC'},
+        ]
+        fetcher.media_info = {'media': {'track': tracks}}
+
+        MediaInfoFetcher._process_tracks(fetcher)
+
+        self.assertEqual(fetcher.general_track, {'Format': 'MPEG-4', 'FileSize': '1.0 MB'})
+        self.assertEqual(fetcher.video_tracks, [{'name': 'ID: 1', 'value': {'Format': 'AVC'}}])
+
     def test__process_track_not_ordereddict(self):
         """Test _process_track method for invalid track."""
         MOCK_MediaInfoFetcher.reset_mock()

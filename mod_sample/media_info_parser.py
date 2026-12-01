@@ -88,7 +88,11 @@ class MediaInfoFetcher:
         if 'track' not in file_info:
             raise InvalidMediaInfoError("No tracks present in XML")
 
-        for track in file_info['track']:
+        tracks = file_info['track']
+        if isinstance(tracks, dict):
+            tracks = [tracks]
+
+        for track in tracks:
             self._process_track(track)
 
         self.parsed = True

@@ -603,6 +603,32 @@ def is_instance_testing(vm_name) -> bool:
     return False
 
 
+def _notify_expired_test_on_github(
+    repository,
+    test: Test,
+    test_id: str,
+    platform_name: str,
+    message: str,
+    log,
+) -> None:
+    """Update GitHub commit status for a timed-out test without aborting cleanup."""
+    try:
+        gh_commit = repository.get_commit(test.commit)
+        if gh_commit is None:
+            return
+        from flask import url_for
+        try:
+            target_url = url_for('test.by_id', test_id=test_id, _external=True)
+        except RuntimeError:
+            # Outside of request context
+            target_url = f"https://sampleplatform.ccextractor.org/test/{test_id}"
+        update_status_on_github(gh_commit, Status.ERROR, message, f"CI - {platform_name}", target_url)
+    except GithubException as e:
+        log.error(f"Failed to update GitHub status for expired test {test_id}: {e}")
+    except Exception as e:
+        log.error(f"Unexpected error updating GitHub status for expired test {test_id}: {e}")
+
+
 def delete_expired_instances(compute, max_runtime, project, zone, db, repository) -> None:
     """
     Get all running instances and delete instances whose maximum runtime limit is reached.
@@ -616,41 +642,39 @@ def delete_expired_instances(compute, max_runtime, project, zone, db, repository
     :param zone: Zone for the new VM instance
     :type zone: str
     """
+    from run import log
+
     for instance in get_running_instances(compute, project, zone):
         vm_name = instance['name']
-        if is_instance_testing(vm_name):
-            creationTimestamp = datetime.datetime.strptime(instance['creationTimestamp'], '%Y-%m-%dT%H:%M:%S.%f%z')
-            currentTimestamp = datetime.datetime.now(datetime.timezone.utc)
-            if currentTimestamp - creationTimestamp >= datetime.timedelta(minutes=max_runtime):
-                # Update test status in database and on GitHub
-                platform_name, test_id = vm_name.split('-')
-                test = Test.query.filter(Test.id == test_id).first()
-                message = "Could not complete test, time limit exceeded"
-                progress = TestProgress(test_id, TestStatus.canceled, message)
-                db.add(progress)
-                if not safe_db_commit(db, f"canceling timed-out test {test_id}"):
-                    continue  # Skip to next instance if commit failed
+        if not is_instance_testing(vm_name):
+            continue
 
-                gh_commit = repository.get_commit(test.commit)
-                if gh_commit is not None:
-                    # Build target_url so users can see test results
-                    from flask import url_for
-                    try:
-                        target_url = url_for('test.by_id', test_id=test_id, _external=True)
-                    except RuntimeError:
-                        # Outside of request context
-                        target_url = f"https://sampleplatform.ccextractor.org/test/{test_id}"
-                    update_status_on_github(gh_commit, Status.ERROR, message, f"CI - {platform_name}", target_url)
+        creationTimestamp = datetime.datetime.strptime(instance['creationTimestamp'], '%Y-%m-%dT%H:%M:%S.%f%z')
+        currentTimestamp = datetime.datetime.now(datetime.timezone.utc)
+        if currentTimestamp - creationTimestamp < datetime.timedelta(minutes=max_runtime):
+            continue
 
-                # Delete VM instance with tracking for verification
-                from run import log
-                try:
-                    operation = delete_instance_with_tracking(
-                        compute, project, zone, vm_name, db)
-                    op_name = operation.get('name', 'unknown')
-                    log.info(f"Expired instance deletion initiated for {vm_name} (op: {op_name})")
-                except Exception as e:
-                    log.error(f"Failed to delete expired instance {vm_name}: {e}")
+        # Update test status in database and on GitHub when a matching Test row exists.
+        platform_name, test_id = vm_name.split('-')
+        test = Test.query.filter(Test.id == test_id).first()
+        if test is None:
+            log.warning(f"Test {test_id} not found for expired VM {vm_name}; deleting orphaned instance")
+        else:
+            message = "Could not complete test, time limit exceeded"
+            progress = TestProgress(test_id, TestStatus.canceled, message)
+            db.add(progress)
+            if not safe_db_commit(db, f"canceling timed-out test {test_id}"):
+                continue  # Skip to next instance if commit failed
+            _notify_expired_test_on_github(repository, test, test_id, platform_name, message, log)
+
+        # Delete VM instance with tracking for verification
+        try:
+            operation = delete_instance_with_tracking(
+                compute, project, zone, vm_name, db)
+            op_name = operation.get('name', 'unknown')
+            log.info(f"Expired instance deletion initiated for {vm_name} (op: {op_name})")
+        except Exception as e:
+            log.error(f"Failed to delete expired instance {vm_name}: {e}")
 
 
 def gcp_instance(app, db, platform, repository, delay) -> None:

@@ -1814,6 +1814,89 @@ class TestControllers(BaseTestCase):
         target_url = call_args[0][4]
         self.assertIn('/test/1', target_url)
 
+    @mock.patch('mod_ci.controllers.delete_instance_with_tracking')
+    @mock.patch('mod_ci.controllers.update_status_on_github')
+    @mock.patch('run.log')
+    def test_delete_expired_instances_missing_test_still_deletes_vm(
+            self, mock_log, mock_update_github, mock_delete_tracking):
+        """Test delete_expired_instances deletes orphaned VM when Test row is missing."""
+        from mod_ci.controllers import delete_expired_instances
+
+        mock_delete_tracking.return_value = {'name': 'op-123'}
+        mock_compute = MagicMock()
+        mock_compute.instances().list().execute.return_value = {
+            'items': [
+                {
+                    'name': 'linux-99999',
+                    'creationTimestamp': '2020-01-01T00:00:00.000+00:00'
+                },
+                {
+                    'name': 'linux-1',
+                    'creationTimestamp': '2020-01-01T00:00:00.000+00:00'
+                },
+            ]
+        }
+
+        mock_repo = MagicMock()
+        mock_gh_commit = MagicMock()
+        mock_repo.get_commit.return_value = mock_gh_commit
+
+        delete_expired_instances(
+            mock_compute, 60, 'project', 'zone', g.db, mock_repo)
+
+        deleted_vms = [call[0][3] for call in mock_delete_tracking.call_args_list]
+        self.assertEqual(deleted_vms, ['linux-99999', 'linux-1'])
+        self.assertEqual(
+            TestProgress.query.filter(TestProgress.test_id == 99999).count(), 0)
+        self.assertEqual(
+            TestProgress.query.filter(
+                TestProgress.test_id == 1,
+                TestProgress.status == TestStatus.canceled
+            ).count(), 1)
+        mock_repo.get_commit.assert_called_once()
+        mock_update_github.assert_called_once()
+        mock_log.warning.assert_called_once()
+
+    @mock.patch('mod_ci.controllers.delete_instance_with_tracking')
+    @mock.patch('mod_ci.controllers.update_status_on_github')
+    @mock.patch('run.log')
+    def test_delete_expired_instances_github_error_still_deletes_vm(
+            self, mock_log, mock_update_github, mock_delete_tracking):
+        """Test delete_expired_instances still deletes VMs when GitHub get_commit fails."""
+        from github import GithubException
+
+        from mod_ci.controllers import delete_expired_instances
+
+        mock_delete_tracking.return_value = {'name': 'op-123'}
+        mock_compute = MagicMock()
+        mock_compute.instances().list().execute.return_value = {
+            'items': [
+                {
+                    'name': 'linux-1',
+                    'creationTimestamp': '2020-01-01T00:00:00.000+00:00'
+                },
+                {
+                    'name': 'linux-2',
+                    'creationTimestamp': '2020-01-01T00:00:00.000+00:00'
+                },
+            ]
+        }
+
+        mock_repo = MagicMock()
+        mock_gh_commit = MagicMock()
+        mock_repo.get_commit.side_effect = [
+            GithubException(500, {'message': 'Server Error'}, None),
+            mock_gh_commit,
+        ]
+
+        delete_expired_instances(
+            mock_compute, 60, 'project', 'zone', g.db, mock_repo)
+
+        deleted_vms = [call[0][3] for call in mock_delete_tracking.call_args_list]
+        self.assertEqual(deleted_vms, ['linux-1', 'linux-2'])
+        mock_update_github.assert_called_once()
+        mock_log.error.assert_called()
+
     @mock.patch('github.Github.get_repo')
     @mock.patch('requests.get', side_effect=mock_api_request_github)
     @mock.patch('mod_ci.controllers.inform_mailing_list')

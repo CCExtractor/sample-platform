@@ -2078,15 +2078,20 @@ def start_ci():
                     g.log.error(f"Failed to get git ref after retries: {e}")
                     return 'ERROR'
                 last_commit = GeneralData.query.filter(GeneralData.key == 'last_commit').first()
+                seed_commit = last_commit.value if last_commit is not None else ref.object.sha
                 for platform in TestPlatform.values():
                     commit_name = 'fetch_commit_' + platform
                     fetch_commit = GeneralData.query.filter(GeneralData.key == commit_name).first()
 
                     if fetch_commit is None:
-                        prev_commit = GeneralData(commit_name, last_commit.value)
+                        prev_commit = GeneralData(commit_name, seed_commit)
                         g.db.add(prev_commit)
 
-                last_commit.value = ref.object.sha
+                if last_commit is None:
+                    last_commit = GeneralData('last_commit', ref.object.sha)
+                    g.db.add(last_commit)
+                else:
+                    last_commit.value = ref.object.sha
                 if not safe_db_commit(g.db, "updating last commit"):
                     return 'ERROR'
                 add_test_entry(g.db, commit_hash, TestType.commit)
@@ -2543,16 +2548,20 @@ def progress_type_request(log, test, test_id, request) -> bool:
     gh = Github(auth=Auth.Token(g.github['bot_token']))
     repository = gh.get_repo(f"{g.github['repository_owner']}/{g.github['repository']}")
     # Store the test commit for testing in case of commit
-    if status == TestStatus.completed and is_main_repo(test.fork.github):
+    if status == TestStatus.completed and is_main_repo(test.fork.github) and test.test_type == TestType.commit:
         commit_name = 'fetch_commit_' + test.platform.value
         commit = GeneralData.query.filter(GeneralData.key == commit_name).first()
-        fetch_commit = Test.query.filter(
-            and_(Test.commit == commit.value, Test.platform == test.platform)
-        ).first()
-
-        if test.test_type == TestType.commit and test.id > fetch_commit.id:
-            commit.value = test.commit
+        if commit is None:
+            commit = GeneralData(commit_name, test.commit)
+            g.db.add(commit)
             safe_db_commit(g.db, f"updating fetch commit for {test.platform.value}")
+        else:
+            fetch_commit = Test.query.filter(
+                and_(Test.commit == commit.value, Test.platform == test.platform)
+            ).first()
+            if fetch_commit is None or test.id > fetch_commit.id:
+                commit.value = test.commit
+                safe_db_commit(g.db, f"updating fetch commit for {test.platform.value}")
 
     # Post status update
     state = Status.PENDING
@@ -2958,11 +2967,16 @@ def set_avg_time(platform, process_type: str, time_taken: int) -> None:
 
     else:
         current_average = GeneralData.query.filter(GeneralData.key == val_key).first()
-        avg_count = int(current_avg_count.value)
-        avg_value = int(float(current_average.value))
-        new_average = ((avg_value * avg_count) + time_taken) / (avg_count + 1)
-        current_avg_count.value = str(avg_count + 1)
-        current_average.value = str(new_average)
+        if current_average is None:
+            current_avg_count.value = str(1)
+            avg_time_GD = GeneralData(val_key, str(time_taken))
+            g.db.add(avg_time_GD)
+        else:
+            avg_count = int(current_avg_count.value)
+            avg_value = int(float(current_average.value))
+            new_average = ((avg_value * avg_count) + time_taken) / (avg_count + 1)
+            current_avg_count.value = str(avg_count + 1)
+            current_average.value = str(new_average)
 
     safe_db_commit(g.db, f"updating average {process_type} time for {platform.value}")
 

@@ -4811,3 +4811,132 @@ class TestVMCreationVerification(BaseTestCase):
         start_test(MagicMock(), self.app, mock_g.db, MagicMock(), Test.query.first(), "token")
 
         mock_g.db.add.assert_called_once()
+
+
+class TestCiNoneDereferenceGuards(BaseTestCase):
+    """Test None-dereference guards in mod_ci controllers."""
+
+    @mock.patch('github.Github.get_repo')
+    @mock.patch('requests.get', side_effect=mock_api_request_github)
+    @mock.patch('mod_ci.controllers.add_test_entry')
+    @mock.patch('mod_ci.controllers.retry_with_backoff')
+    def test_webhook_push_empty_general_data(
+            self, mock_retry, mock_add_test_entry, mock_request, mock_repo):
+        """Push webhook seeds GeneralData when last_commit and fetch_commit are missing."""
+        GeneralData.query.delete()
+        g.db.commit()
+
+        mock_ref = MagicMock()
+        mock_ref.object.sha = 'newmastersha123'
+        mock_retry.return_value = mock_ref
+
+        data = {'after': 'newmastersha123', 'ref': 'refs/heads/master'}
+        with self.app.test_client() as c:
+            response = c.post(
+                '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
+                data=json.dumps(data),
+                headers=TestControllers.generate_header(data, 'push'))
+
+        self.assertEqual(response.status_code, 200)
+        last_commit = GeneralData.query.filter(GeneralData.key == 'last_commit').first()
+        self.assertIsNotNone(last_commit)
+        self.assertEqual(last_commit.value, 'newmastersha123')
+        for platform in TestPlatform.values():
+            fc = GeneralData.query.filter(GeneralData.key == f'fetch_commit_{platform}').first()
+            self.assertIsNotNone(fc)
+            self.assertEqual(fc.value, 'newmastersha123')
+        mock_add_test_entry.assert_called_once()
+
+    @mock.patch('mod_ci.controllers.delete_instance')
+    @mock.patch('mod_ci.controllers.get_compute_service_object')
+    @mock.patch('mod_ci.controllers.update_build_badge')
+    @mock.patch('github.Github.get_repo')
+    def test_progress_completed_missing_fetch_commit_entry(
+            self, mock_repo, mock_update_build_badge, mock_get_compute_service_object,
+            mock_delete_instance):
+        """Completed main-repo commit test seeds fetch_commit_<platform> when missing."""
+        from mod_ci.controllers import progress_type_request
+        from mod_test.models import TestType
+        from run import log
+
+        GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').delete()
+        commit_test = Test(TestPlatform.linux, TestType.commit, 1, 'master', 'commitabc123', 1)
+        g.db.add(commit_test)
+        g.db.commit()
+
+        request = MagicMock()
+        request.form = {'status': 'completed', 'message': 'Done'}
+
+        response = progress_type_request(log, commit_test, commit_test.id, request)
+        self.assertTrue(response)
+        fc = GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').first()
+        self.assertIsNotNone(fc)
+        self.assertEqual(fc.value, 'commitabc123')
+
+    @mock.patch('mod_ci.controllers.delete_instance')
+    @mock.patch('mod_ci.controllers.get_compute_service_object')
+    @mock.patch('mod_ci.controllers.update_build_badge')
+    @mock.patch('github.Github.get_repo')
+    def test_progress_completed_missing_previous_test_row(
+            self, mock_repo, mock_update_build_badge, mock_get_compute_service_object,
+            mock_delete_instance):
+        """Completed main-repo commit test updates fetch_commit even if prior commit has no Test row."""
+        from mod_ci.controllers import progress_type_request
+        from mod_test.models import TestType
+        from run import log
+
+        fc = GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').first()
+        fc.value = 'nonexistentcommit000'
+        commit_test = Test(TestPlatform.linux, TestType.commit, 1, 'master', 'commitxyz789', 1)
+        g.db.add(commit_test)
+        g.db.commit()
+
+        request = MagicMock()
+        request.form = {'status': 'completed', 'message': 'Done'}
+
+        response = progress_type_request(log, commit_test, commit_test.id, request)
+        self.assertTrue(response)
+        updated_fc = GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').first()
+        self.assertEqual(updated_fc.value, 'commitxyz789')
+
+    @mock.patch('mod_ci.controllers.delete_instance')
+    @mock.patch('mod_ci.controllers.get_compute_service_object')
+    @mock.patch('mod_ci.controllers.update_build_badge')
+    @mock.patch('github.Github.get_repo')
+    def test_progress_completed_pr_ignores_missing_fetch_commit(
+            self, mock_repo, mock_update_build_badge, mock_get_compute_service_object,
+            mock_delete_instance):
+        """Completed PR test does not crash or create fetch_commit_<platform> when missing."""
+        from mod_ci.controllers import progress_type_request
+        from mod_test.models import TestType
+        from run import log
+
+        GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').delete()
+        pr_test = Test(TestPlatform.linux, TestType.pull_request, 1, 'pull_request', 'prcommit111', 1)
+        g.db.add(pr_test)
+        g.db.commit()
+
+        request = MagicMock()
+        request.form = {'status': 'completed', 'message': 'Done'}
+
+        response = progress_type_request(log, pr_test, pr_test.id, request)
+        self.assertTrue(response)
+        fc = GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').first()
+        self.assertIsNone(fc)
+
+    def test_set_avg_time_missing_val_key(self):
+        """set_avg_time handles missing avg_<type>_time_<platform> when count exists."""
+        from mod_ci.controllers import set_avg_time
+
+        g.db.add(GeneralData(f'avg_prep_count_{TestPlatform.linux.value}', '5'))
+        g.db.commit()
+
+        set_avg_time(TestPlatform.linux, 'prep', 42)
+
+        count_entry = GeneralData.query.filter(
+            GeneralData.key == f'avg_prep_count_{TestPlatform.linux.value}').first()
+        val_entry = GeneralData.query.filter(
+            GeneralData.key == f'avg_prep_time_{TestPlatform.linux.value}').first()
+        self.assertEqual(count_entry.value, '1')
+        self.assertIsNotNone(val_entry)
+        self.assertEqual(val_entry.value, '42')

@@ -151,9 +151,6 @@ def _compute_hunks(
     actual_line_num = 0
 
     for line in differ:
-        if line.startswith(('---', '+++')):
-            continue
-
         if line.startswith('@@'):
             current_hunk, expected_line_num, actual_line_num, stop = _process_hunk_header(
                 line, current_hunk, hunks, max_hunks
@@ -162,6 +159,9 @@ def _compute_hunks(
                 break
             continue
 
+        # The '---' and '+++' file headers come before the first hunk, so they
+        # are skipped here. Matching them by prefix would also drop a removed
+        # line starting with '--' or an added line starting with '++'.
         if current_hunk is None:
             continue
 

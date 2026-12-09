@@ -168,6 +168,26 @@ class TestRoutesResults(ApiTestCase):
             self.assertEqual(res.json['status'], 'different')
             self.assertEqual(res.json['summary']['added_lines'], 1)
 
+    def test_get_diff_counts_removed_line_starting_with_dashes(self):
+        # Captions use '--' for interrupted speech, so a removed caption line
+        # can start with '--' and must still show up in the diff.
+        with open(os.path.join(self.test_results_dir, 'expected_hash.txt'), 'wb') as f:
+            f.write(b'I WAS GOING TO SAY\n--AND THEN WE LEFT.\n')
+        with open(os.path.join(self.test_results_dir, 'actual_hash.txt'), 'wb') as f:
+            f.write(b'I WAS GOING TO SAY\n')
+
+        with patch.dict('run.config', {'SAMPLE_REPOSITORY': self.dir_path}):
+            token = self.get_token(
+                'res_user@local.com', 'userpass123', 't5_dash', scopes=['results:read'])
+            res = self.client.get(
+                f'/api/v1/runs/{self.test_id}/samples/1/regression-tests/{self.reg_test_id}'
+                f'/outputs/{self.reg_out_id}/diff', headers={'Authorization': f'Bearer {token}'})
+
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json['summary']['removed_lines'], 1)
+            removed = [line['text'] for line in res.json['hunks'][0]['lines'] if line['kind'] == 'removed']
+            self.assertEqual(removed, ['--AND THEN WE LEFT.'])
+
     def test_get_diff_unified_format(self):
         expected_file_path = os.path.join(
             self.test_results_dir, 'expected_hash.txt')

@@ -98,6 +98,18 @@ class TestDiffService(ApiTestCase):
         self.assertEqual(lines[2]['kind'], 'added')
         self.assertEqual(lines[3]['kind'], 'context')
 
+    def test_compute_hunks_keeps_lines_starting_with_dashes_or_pluses(self):
+        """A removed '--' line and an added '++' line are not mistaken for file headers."""
+        hunks = _compute_hunks(['A', '--AND THEN', 'B'], ['A', '++x', 'B'], context_lines=1, max_hunks=10)
+        lines = [(line['kind'], line['text'], line['expected_line'], line['actual_line'])
+                 for line in hunks[0]['lines']]
+        self.assertEqual(lines, [
+            ('context', 'A', 1, 1),
+            ('removed', '--AND THEN', 2, None),
+            ('added', '++x', None, 2),
+            ('context', 'B', 3, 3),
+        ])
+
     def test_read_lines_utf8(self):
         path = os.path.join(self.dir_path, "utf8.txt")
         with open(path, 'w', encoding='utf-8', newline='') as f:

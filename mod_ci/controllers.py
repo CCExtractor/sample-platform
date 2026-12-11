@@ -913,10 +913,11 @@ def _will_workflow_run_for_commit(repository, commit_sha: str, workflow_name: st
             for pattern in path_filters:
                 # Handle ** patterns (match any path depth)
                 if '**' in pattern:
-                    # Convert ** glob to regex-compatible pattern
-                    regex_pattern = pattern.replace('**/', '(.*/)?').replace('**', '.*')
-                    regex_pattern = regex_pattern.replace('*', '[^/]*')
-                    if re.match(regex_pattern, changed_file):
+                    # Convert ** glob to a regex. Escape first so '.' is literal and
+                    # the '*' added by the '**' replacements is not replaced again.
+                    regex_pattern = re.escape(pattern).replace(r'\*\*/', '(.*/)?')
+                    regex_pattern = regex_pattern.replace(r'\*\*', '.*').replace(r'\*', '[^/]*')
+                    if re.fullmatch(regex_pattern, changed_file):
                         log.debug(f"File '{changed_file}' matches pattern '{pattern}'")
                         return True
                 elif fnmatch.fnmatch(changed_file, pattern):

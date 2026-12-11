@@ -4315,6 +4315,36 @@ class TestWorkflowPathFilters(BaseTestCase):
 
         self.assertTrue(result)
 
+    @mock.patch('mod_ci.controllers._get_workflow_path_filters')
+    def test_will_workflow_run_with_real_linux_filters(self, mock_get_filters):
+        """Test ** patterns against the path filters of the real Linux build workflow."""
+        from mod_ci.controllers import _will_workflow_run_for_commit
+
+        mock_get_filters.return_value = [
+            '.github/workflows/build_linux.yml', '**.c', '**.h', '**CMakeLists.txt',
+            '**.cmake', '**Makefile**', 'linux/**', 'package_creators/**', 'src/rust/**',
+        ]
+        cases = {
+            'docs/CHANGES.TXT': False,
+            'docs/README.md': False,
+            'tests/Makefile': True,
+            'OpenBSD/Makefile': True,
+            'CMakeLists.txt': True,
+            'src/lib_ccx/ccx_common.h': True,
+        }
+        for filename, expected in cases.items():
+            with self.subTest(filename=filename):
+                repository = MagicMock()
+                mock_file = MagicMock()
+                mock_file.filename = filename
+                repository.get_commit.return_value.files = [mock_file]
+
+                result = _will_workflow_run_for_commit(
+                    repository, "abc123", "Build CCExtractor on Linux", MagicMock()
+                )
+
+                self.assertEqual(result, expected)
+
 
 class TestStartTestRetryBehavior(BaseTestCase):
     """Test that start_test correctly handles retryable vs permanent failures."""

@@ -2324,9 +2324,10 @@ class TestControllers(BaseTestCase):
         mock_filename.assert_called_once()
 
     @mock.patch('mod_ci.controllers._record_built_commit_from_log')
+    @mock.patch('mod_ci.controllers.tempfile')
     @mock.patch('mod_ci.controllers.os')
     @mock.patch('mod_ci.controllers.secure_filename')
-    def test_logupload_type_request(self, mock_filename, mock_os, mock_record):
+    def test_logupload_type_request(self, mock_filename, mock_os, mock_tempfile, mock_record):
         """Test function logupload_type_request."""
         from mod_ci.controllers import upload_log_type_request
 
@@ -2334,14 +2335,23 @@ class TestControllers(BaseTestCase):
         mock_log = MagicMock()
         mock_uploadfile = MagicMock()
         mock_request.files = {'file': mock_uploadfile}
+        mock_os.path.splitext.return_value = "log", ".html"
+        mock_os.path.exists.return_value = False
+        mock_tempfile.mkstemp.return_value = (5, '/tmp/TempFiles/unique.html')
 
-        upload_log_type_request(mock_log, 1, MagicMock(), MagicMock(), mock_request)
+        self.assertTrue(
+            upload_log_type_request(mock_log, 1, MagicMock(), MagicMock(), mock_request))
 
         self.assertEqual(2, mock_log.debug.call_count)
         mock_filename.assert_called_once()
-        self.assertEqual(2, mock_os.path.join.call_count)
-        mock_uploadfile.save.assert_called_once()
-        mock_os.rename.assert_called_once()
+        self.assertEqual(3, mock_os.path.join.call_count)
+        self.assertEqual(2, mock_os.makedirs.call_count)
+        mock_os.path.splitext.assert_called_once_with(mock.ANY)
+        mock_tempfile.mkstemp.assert_called_once_with(dir=mock.ANY, suffix=".html")
+        mock_os.close.assert_called_once_with(5)
+        mock_uploadfile.save.assert_called_once_with('/tmp/TempFiles/unique.html')
+        mock_os.replace.assert_called_once_with('/tmp/TempFiles/unique.html', mock.ANY)
+        mock_os.remove.assert_not_called()
         mock_record.assert_called_once()
 
     def test_logupload_records_built_commit_from_git_commit_line(self):
@@ -2379,6 +2389,136 @@ class TestControllers(BaseTestCase):
             self.assertEqual(test.built_commit, 'e98f1a2f81')
         finally:
             shutil.rmtree(repo_folder)
+
+    def test_logupload_creates_missing_dirs_and_isolates_overlapping_uploads(self):
+        """Overlapping logupload requests on a fresh repo must not race or fail."""
+        import tempfile as real_tempfile
+
+        from mod_ci.controllers import upload_log_type_request
+
+        head_a = 'a' * 40
+        head_b = 'b' * 40
+        test_a = Test(TestPlatform.linux, TestType.pull_request, 1, 'pull_request', head_a, 1)
+        test_b = Test(TestPlatform.windows, TestType.pull_request, 1, 'pull_request', head_b, 2)
+        g.db.add_all([test_a, test_b])
+        g.db.commit()
+
+        saved_paths = []
+
+        def make_request(content, on_save=None):
+            uploaded = MagicMock()
+            uploaded.filename = 'log.html'
+
+            def save(path):
+                saved_paths.append(path)
+                with open(path, 'wb') as handle:
+                    handle.write(content)
+                if on_save is not None:
+                    on_save()
+
+            uploaded.save.side_effect = save
+            request = MagicMock()
+            request.files = {'file': uploaded}
+            return request
+
+        with real_tempfile.TemporaryDirectory() as repo_folder:
+            req_b = make_request(b'=== RUN_B ===\nGit commit: bbbb222222\n')
+            req_a = make_request(
+                b'=== RUN_A ===\nGit commit: aaaa111111\n',
+                on_save=lambda: self.assertTrue(
+                    upload_log_type_request(MagicMock(), test_b.id, repo_folder, test_b, req_b)
+                ),
+            )
+
+            self.assertTrue(
+                upload_log_type_request(MagicMock(), test_a.id, repo_folder, test_a, req_a)
+            )
+            self.assertEqual(2, len(saved_paths))
+            self.assertNotEqual(
+                saved_paths[0], saved_paths[1],
+                "both log uploads reused one temp path; concurrent runs will race",
+            )
+
+            g.db.refresh(test_a)
+            g.db.refresh(test_b)
+            self.assertEqual('aaaa111111', test_a.built_commit)
+            self.assertEqual('bbbb222222', test_b.built_commit)
+
+            with open(os.path.join(repo_folder, 'LogFiles', f'{test_a.id}.txt'), 'rb') as handle:
+                self.assertIn(b'RUN_A', handle.read())
+            with open(os.path.join(repo_folder, 'LogFiles', f'{test_b.id}.txt'), 'rb') as handle:
+                self.assertIn(b'RUN_B', handle.read())
+            self.assertEqual([], os.listdir(os.path.join(repo_folder, 'TempFiles')))
+
+    def test_logupload_replaces_existing_log_file(self):
+        """Re-uploading a log for the same test replaces the previous log cleanly."""
+        import tempfile as real_tempfile
+
+        from mod_ci.controllers import upload_log_type_request
+
+        test = Test(TestPlatform.linux, TestType.commit, 1, 'master', 'c' * 40, 0)
+        g.db.add(test)
+        g.db.commit()
+
+        def make_request(content):
+            uploaded = MagicMock()
+            uploaded.filename = 'log.html'
+
+            def save(path):
+                with open(path, 'wb') as handle:
+                    handle.write(content)
+
+            uploaded.save.side_effect = save
+            request = MagicMock()
+            request.files = {'file': uploaded}
+            return request
+
+        with real_tempfile.TemporaryDirectory() as repo_folder:
+            self.assertTrue(
+                upload_log_type_request(
+                    MagicMock(), test.id, repo_folder, test,
+                    make_request(b'first attempt\nGit commit: 1111aaaa11\n'),
+                )
+            )
+            self.assertTrue(
+                upload_log_type_request(
+                    MagicMock(), test.id, repo_folder, test,
+                    make_request(b'second attempt\nGit commit: 2222bbbb22\n'),
+                )
+            )
+            g.db.refresh(test)
+            self.assertEqual('2222bbbb22', test.built_commit)
+            with open(os.path.join(repo_folder, 'LogFiles', f'{test.id}.txt'), 'rb') as handle:
+                self.assertIn(b'second attempt', handle.read())
+            self.assertEqual([], os.listdir(os.path.join(repo_folder, 'TempFiles')))
+
+    def test_logupload_cleans_temp_file_on_failure(self):
+        """A failed log upload must not leak its temp file."""
+        import tempfile as real_tempfile
+
+        from mod_ci.controllers import upload_log_type_request
+
+        uploaded = MagicMock()
+        uploaded.filename = 'log.html'
+        uploaded.save = MagicMock(side_effect=OSError("disk went away"))
+        request = MagicMock()
+        request.files = {'file': uploaded}
+
+        with real_tempfile.TemporaryDirectory() as repo_folder:
+            with self.assertRaises(OSError):
+                upload_log_type_request(MagicMock(), 1, repo_folder, MagicMock(id=1), request)
+            self.assertEqual([], os.listdir(os.path.join(repo_folder, 'TempFiles')))
+
+    def test_logupload_type_request_none_filename(self):
+        """A log upload with filename=None returns False cleanly."""
+        from mod_ci.controllers import upload_log_type_request
+
+        uploaded = MagicMock()
+        uploaded.filename = None
+        request = MagicMock()
+        request.files = {'file': uploaded}
+
+        self.assertFalse(upload_log_type_request(MagicMock(), 1, MagicMock(), MagicMock(), request))
 
     @mock.patch('mod_ci.controllers.secure_filename')
     def test_upload_type_request_empty(self, mock_filename):

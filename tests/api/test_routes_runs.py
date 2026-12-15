@@ -177,6 +177,45 @@ class TestRoutesRuns(ApiTestCase):
         self.assertEqual(res.json['commit_sha'], expected_commit)
         self.assertEqual(res.json['built_commit_sha'], expected_built_commit)
 
+    def test_summary_keeps_results_after_disabling_test(self):
+        from mod_regression.models import RegressionTest
+        for rt_id in (1, 2):
+            g.db.add(TestResult(self.test_id, rt_id, 100, 0, 0))
+            g.db.add(TestResultFile(self.test_id, rt_id, rt_id, 'expected'))
+        g.db.add(TestProgress(self.test_id, TestStatus.completed, 'Done'))
+        g.db.commit()
+
+        token = self.get_token('runs_user@local.com', 'userpass123', scopes=['runs:read'])
+        url = f'/api/v1/runs/{self.test_id}/summary'
+        headers = {'Authorization': f'Bearer {token}'}
+        before = self.client.get(url, headers=headers)
+        self.assertEqual(before.status_code, 200)
+        self.assertEqual(before.json['pass_count'], 2)
+        self.assertEqual(before.json['total_samples'], 2)
+
+        RegressionTest.query.filter_by(id=1).one().active = False
+        g.db.commit()
+        after = self.client.get(url, headers=headers)
+        self.assertEqual(after.status_code, 200)
+        self.assertEqual(after.json['pass_count'], 2)
+        self.assertEqual(after.json['total_samples'], 2)
+        self.assertEqual(after.json['skipped_count'], 0)
+
+    def test_summary_counts_unreported_test_when_another_is_disabled(self):
+        from mod_regression.models import RegressionTest
+        g.db.add(TestResult(self.test_id, 1, 100, 0, 0))
+        g.db.add(TestResultFile(self.test_id, 1, 1, 'expected'))
+        RegressionTest.query.filter_by(id=1).one().active = False
+        g.db.commit()
+
+        token = self.get_token('runs_user@local.com', 'userpass123', scopes=['runs:read'])
+        res = self.client.get(
+            f'/api/v1/runs/{self.test_id}/summary', headers={'Authorization': f'Bearer {token}'})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json['pass_count'], 1)
+        self.assertEqual(res.json['skipped_count'], 1)
+        self.assertEqual(res.json['total_samples'], 2)
+
     def test_get_run_summary(self):
         token = self.get_token('runs_user@local.com',
                                'userpass123', 't6', scopes=['runs:read'])

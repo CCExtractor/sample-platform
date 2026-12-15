@@ -497,7 +497,8 @@ def get_run_summary(run_id):
             http_status=404)
 
     results = TestResult.query.filter_by(test_id=run_id).all()
-    total_samples = len(_run_regression_ids(test))
+    expected_ids = set(_run_regression_ids(test))
+    reported_ids = {result.regression_test_id for result in results}
 
     # Preload TestResultFiles
 
@@ -524,9 +525,10 @@ def get_run_summary(run_id):
     pass_count, fail_count, skipped_count, missing_count, total_runtime = _aggregate_run_statistics(
         results, files_by_result, expected_outputs_by_rt)
 
-    # Reconcile skipped samples (those without any TestResult row)
-    if len(results) < total_samples:
-        skipped_count += (total_samples - len(results))
+    # A test disabled after the run still has a result. Count it without
+    # letting it stand in for a different test that never reported.
+    total_samples = len(expected_ids | reported_ids)
+    skipped_count += len(expected_ids - reported_ids)
 
     # Retrieve error_count from the error service
     error_count = len(

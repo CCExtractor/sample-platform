@@ -188,7 +188,7 @@ def _validate_run_permissions(user, target_repo, main_repo_full):
     return None
 
 
-def _validate_regression_test_ids(regression_test_ids):
+def _validate_regression_test_ids(regression_test_ids, allow_inactive=False):
     if regression_test_ids is not None:
         if not regression_test_ids:
             return None, make_error_response(
@@ -198,18 +198,26 @@ def _validate_regression_test_ids(regression_test_ids):
                     'regression_test_ids': 'Must contain at least one ID.'}},
                 http_status=400,
             )
-        active_tests = RegressionTest.query.filter(
+        selected_tests_query = RegressionTest.query.filter(
             RegressionTest.id.in_(regression_test_ids),
-            RegressionTest.active == True,  # noqa: E712
-        ).all()
-        active_ids = {t.id for t in active_tests}
-        inactive_ids = [
-            tid for tid in regression_test_ids if tid not in active_ids]
-        if inactive_ids:
+        )
+        if not allow_inactive:
+            selected_tests_query = selected_tests_query.filter(
+                RegressionTest.active == True,  # noqa: E712
+            )
+        selected_ids = {test.id for test in selected_tests_query.all()}
+        unavailable_ids = [
+            tid for tid in regression_test_ids if tid not in selected_ids]
+        if unavailable_ids:
+            error_message = (
+                'Some regression test IDs do not exist.'
+                if allow_inactive else
+                'Some regression test IDs are inactive or do not exist.'
+            )
             return None, make_error_response(
                 'unprocessable',
-                'Some regression test IDs are inactive or do not exist.',
-                details={'inactive_ids': inactive_ids},
+                error_message,
+                details={'inactive_ids': unavailable_ids},
                 http_status=422,
             )
     else:
@@ -383,9 +391,12 @@ def create_run(validated_data=None):
     if err:
         return err
 
-    # Validate regression test IDs against active tests only.
+    # Draft regression tests can only be verified against the main repo.
+    # _validate_run_permissions above restricts main-repo runs to trusted roles.
     regression_test_ids, err = _validate_regression_test_ids(
-        regression_test_ids)
+        regression_test_ids,
+        allow_inactive=target_repo.lower() == main_repo_full.lower(),
+    )
     if err:
         return err
 

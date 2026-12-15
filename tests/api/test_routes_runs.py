@@ -268,10 +268,10 @@ class TestRoutesRuns(ApiTestCase):
         self.assertEqual(res2.json['status'], 'no_op')
 
     @patch('run.config')
-    def test_create_run_inactive_regression_test(self, mock_config):
+    def test_create_run_allows_inactive_regression_test_for_main_repo(self, mock_config):
         mock_config.get.side_effect = lambda k, d='': 'testowner' if k == 'GITHUB_OWNER' else 'testrepo'
 
-        # Make a regression test inactive
+        from mod_customized.models import CustomizedTest
         from mod_regression.models import (Category, InputType, OutputType,
                                            RegressionTest)
         cat = Category('testcat', 'desc')
@@ -292,6 +292,45 @@ class TestRoutesRuns(ApiTestCase):
             'platform': 'windows',
             'repository': 'testowner/testrepo',
             'regression_test_ids': [reg_test_id]
+        }
+        res = self.client.post(
+            '/api/v1/runs',
+            data=json.dumps(payload),
+            content_type='application/json',
+            headers={
+                'Authorization': f'Bearer {token}'})
+        self.assertEqual(res.status_code, 202)
+        self.assertIn('run_id', res.json)
+        self.assertIsNotNone(CustomizedTest.query.filter_by(
+            test_id=res.json['run_id'],
+            regression_id=reg_test_id,
+        ).first())
+
+    @patch('run.config')
+    def test_create_run_rejects_inactive_regression_test_for_fork(self, mock_config):
+        mock_config.get.side_effect = lambda k, d='': 'testowner' if k == 'GITHUB_OWNER' else 'testrepo'
+
+        from mod_regression.models import (Category, InputType, OutputType,
+                                           RegressionTest)
+        cat = Category('testcat', 'desc')
+        g.db.add(cat)
+        g.db.commit()
+        reg_test = RegressionTest(
+            1, 'command', InputType.file, OutputType.file, cat.id, 0)
+        reg_test.active = False
+        g.db.add(reg_test)
+        g.db.commit()
+
+        self.user.github_login = 'userfork'
+        g.db.add(self.user)
+        g.db.commit()
+        token = self.get_token('runs_user@local.com',
+                               'userpass123', 't12', scopes=['runs:write'])
+        payload = {
+            'commit_sha': 'b' * 40,
+            'platform': 'windows',
+            'repository': 'userfork/testrepo',
+            'regression_test_ids': [reg_test.id]
         }
         res = self.client.post(
             '/api/v1/runs',

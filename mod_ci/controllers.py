@@ -16,6 +16,7 @@ from collections import defaultdict
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TypeVar
+from urllib.parse import urlparse
 
 import googleapiclient.discovery
 import requests
@@ -43,7 +44,7 @@ from mod_ci.models import (BlockedUsers, CategoryTestInfo, GcpInstance,
                            ReferenceComparison, Status)
 from mod_customized.models import CustomizedTest
 from mod_home.models import CCExtractorVersion, GeneralData
-from mod_regression.models import (Category, RegressionTest,
+from mod_regression.models import (BaselineStatus, Category, RegressionTest,
                                    RegressionTestOutput)
 from mod_sample.models import Issue
 from mod_test.controllers import get_test_results
@@ -2422,15 +2423,45 @@ def update_build_badge(status, test, test_results=None) -> None:
 
         if test_results is None:
             test_results = get_test_results(test)
-        test_ids_to_update = []
-        for category_results in test_results:
-            test_ids_to_update.extend([test['test'].id for test in category_results['tests'] if not test['error']])
+        _refresh_baseline_statuses_for_test(test, status, test_results)
 
-        g.db.query(RegressionTest).filter(RegressionTest.id.in_(test_ids_to_update)).update(
-            {f"last_passed_on_{test.platform.value}": test.id}, synchronize_session=False
-        )
-        if not safe_db_commit(g.db, "updating last passed regression tests"):
-            g.log.error("Failed to update last passed regression tests")
+
+def _refresh_baseline_statuses_for_test(test, status, test_results) -> None:
+    """Persist baseline state from actual results of a completed trusted run."""
+    if status not in (Status.SUCCESS, Status.FAILURE):
+        return
+
+    last_progress = g.db.query(TestProgress).filter(
+        TestProgress.test_id == test.id
+    ).order_by(TestProgress.id.desc()).first()
+    if last_progress is None or last_progress.status != TestStatus.completed:
+        return
+
+    changed = False
+    processed_ids = set()
+    platform = test.platform.value
+    last_passed_column = f"last_passed_on_{platform}"
+    for category_results in test_results:
+        for category_test in category_results["tests"]:
+            regression_test = category_test["test"]
+            if regression_test.id in processed_ids or category_test.get("result") is None:
+                continue
+            processed_ids.add(regression_test.id)
+            test_changed = False
+
+            passed = not category_test["error"]
+            last_passed = getattr(regression_test, last_passed_column)
+            if regression_test.update_baseline_status(platform, passed, has_passed_before=last_passed is not None):
+                test_changed = True
+            if passed and last_passed != test.id:
+                setattr(regression_test, last_passed_column, test.id)
+                test_changed = True
+            if test_changed:
+                g.db.add(regression_test)
+                changed = True
+
+    if changed and not safe_db_commit(g.db, f"updating baseline history for test {test.id}"):
+        g.log.error(f"Failed to update baseline history for test {test.id}")
 
 
 @mod_ci.route('/progress-reporter/<test_id>/<token>', methods=['POST'])
@@ -3075,14 +3106,26 @@ def get_info_for_pr_comment(test: Test, repository=None) -> PrCommentInfo:
     current = comparison.build_state(test_results)
 
     category_stats = []
-    failed_tests = []
+    failed_tests: Dict[int, RegressionTest] = {}
     regression_tests: Dict[int, RegressionTest] = {}
+    baseline_column = f"baseline_status_{test.platform.value}"
+    baseline_tests: Dict[str, Dict[int, RegressionTest]] = {
+        BaselineStatus.established.value: {},
+        BaselineStatus.never_worked.value: {},
+        BaselineStatus.unknown.value: {},
+    }
+    newly_failing_tests: Dict[int, RegressionTest] = {}
     for category_results in test_results:
         passed_in_category = 0
         for entry in category_results['tests']:
-            regression_tests[entry['test'].id] = entry['test']
+            regression_test = entry['test']
+            regression_tests[regression_test.id] = regression_test
+            baseline_status = getattr(regression_test, baseline_column)
+            baseline_tests[baseline_status.value][regression_test.id] = regression_test
             if entry['error']:
-                failed_tests.append(entry['test'])
+                failed_tests[regression_test.id] = regression_test
+                if baseline_status == BaselineStatus.established:
+                    newly_failing_tests[regression_test.id] = regression_test
             else:
                 passed_in_category += 1
         category_stats.append(CategoryTestInfo(category_results['category'].name,
@@ -3100,8 +3143,18 @@ def get_info_for_pr_comment(test: Test, repository=None) -> PrCommentInfo:
                          current, regression_tests, already_used),
     ]
 
-    return PrCommentInfo(category_stats, failed_tests, len(current) - len(failed_tests),
-                         len(current), comparisons, last_test_master)
+    return PrCommentInfo(
+        category_stats=category_stats,
+        failed_tests=list(failed_tests.values()),
+        passed_count=len(current) - len(failed_tests),
+        total_count=len(current),
+        comparisons=comparisons,
+        last_test_master=last_test_master,
+        established_tests=list(baseline_tests[BaselineStatus.established.value].values()),
+        never_worked_tests=list(baseline_tests[BaselineStatus.never_worked.value].values()),
+        unknown_baseline_tests=list(baseline_tests[BaselineStatus.unknown.value].values()),
+        newly_failing_tests=list(newly_failing_tests.values()),
+    )
 
 
 def comment_pr(test: Test) -> str:
@@ -3353,8 +3406,25 @@ def is_main_repo(repo_url) -> bool:
     """
     from run import config, get_github_config
 
+    if not isinstance(repo_url, str):
+        return False
+
     gh_config = get_github_config(config)
-    return f'{gh_config["repository_owner"]}/{gh_config["repository"]}' in repo_url
+    expected_path = f'{gh_config["repository_owner"]}/{gh_config["repository"]}'.casefold()
+    repo_url = repo_url.strip()
+    if repo_url.startswith("git@github.com:"):
+        repo_path = repo_url[len("git@github.com:"):]
+    elif "://" in repo_url:
+        parsed_url = urlparse(repo_url)
+        if parsed_url.hostname is None or parsed_url.hostname.casefold() != "github.com":
+            return False
+        repo_path = parsed_url.path.strip("/")
+    else:
+        repo_path = repo_url.strip("/")
+
+    if repo_path.endswith(".git"):
+        repo_path = repo_path[:-4]
+    return repo_path.casefold() == expected_path
 
 
 def add_customized_regression_tests(test_id) -> None:

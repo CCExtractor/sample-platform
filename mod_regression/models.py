@@ -79,6 +79,14 @@ class OutputType(DeclEnum):
     report = "report", "Report"
 
 
+class BaselineStatus(DeclEnum):
+    """Historical status of a regression test on one platform."""
+
+    unknown = "unknown", "Unknown"
+    never_worked = "never_worked", "Never worked"
+    established = "established", "Established"
+
+
 class RegressionTest(Base):
     """Model to store regression tests."""
 
@@ -96,6 +104,12 @@ class RegressionTest(Base):
     active = Column(Boolean(), default=True)
     last_passed_on_windows = Column(Integer, ForeignKey('test.id', onupdate="CASCADE", ondelete="SET NULL"))
     last_passed_on_linux = Column(Integer, ForeignKey('test.id', onupdate="CASCADE", ondelete="SET NULL"))
+    baseline_status_linux = Column(
+        BaselineStatus.db_type(), nullable=False, default=BaselineStatus.unknown, server_default="unknown"
+    )
+    baseline_status_windows = Column(
+        BaselineStatus.db_type(), nullable=False, default=BaselineStatus.unknown, server_default="unknown"
+    )
     description = Column(String(length=1024))
 
     def __init__(self, sample_id, command, input_type, output_type, category_id, expected_rc,
@@ -127,6 +141,34 @@ class RegressionTest(Base):
         self.expected_rc = expected_rc
         self.active = active
         self.description = description
+        self.baseline_status_linux = BaselineStatus.unknown
+        self.baseline_status_windows = BaselineStatus.unknown
+
+    def update_baseline_status(self, platform: str, passed: bool, has_passed_before: bool = False) -> bool:
+        """
+        Record a reliable result for one platform without losing prior evidence.
+
+        A pass, or an existing successful-run reference, establishes the
+        baseline. A complete trusted failure with no recorded successful run
+        establishes that the test has never worked. Missing run results must
+        not call this method.
+        """
+        if platform not in ("linux", "windows"):
+            raise ValueError(f"Unsupported test platform: {platform}")
+
+        column = f"baseline_status_{platform}"
+        previous = getattr(self, column)
+        if passed or has_passed_before:
+            current = BaselineStatus.established
+        elif previous == BaselineStatus.unknown:
+            current = BaselineStatus.never_worked
+        else:
+            current = previous
+
+        if current != previous:
+            setattr(self, column, current)
+            return True
+        return False
 
     def __repr__(self) -> str:
         """

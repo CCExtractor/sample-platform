@@ -204,3 +204,7 @@ class PrCommentInfo:
     # the same failures described against other runs, in reading order
     comparisons: List[ReferenceComparison]
     last_test_master: Optional[Test]
+    established_tests: List[RegressionTest]
+    never_worked_tests: List[RegressionTest]
+    unknown_baseline_tests: List[RegressionTest]
+    newly_failing_tests: List[RegressionTest]

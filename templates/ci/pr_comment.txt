@@ -5,6 +5,13 @@
 {% endfor %}
 </ul>
 {%- endmacro %}
+{% macro baseline_test_list(tests, newly_failing_ids) -%}
+<ul>
+{% for test in tests %}
+<li> ccextractor {{ test.command }} <a href="{{ url_for('sample.sample_by_id', sample_id=test.sample.id, _external=True) }}">{{ test.sample.sha[:10] }}...</a>{% if test.id in newly_failing_ids %} - currently failing against its established baseline{% endif %}</li>
+{% endfor %}
+</ul>
+{%- endmacro %}
 {% set changed = namespace(here=[], reference=none) %}
 {% for comparison in comment_info.comparisons %}
 {% if comparison.run and not comparison.duplicate_of and changed.reference is none %}
@@ -36,6 +43,27 @@
 {% if comment_info.failed_tests | length %}
 <b>{{ comment_info.failed_tests | length }} tests do not match the approved output.</b> That is the pass/fail verdict. Whether this branch caused it is a separate question, answered below.
 {{ test_list(comment_info.failed_tests) }}
+{% endif %}
+
+<hr>
+<b>Historical baseline on {{ platform | title }}:</b>
+<ul>
+<li>{{ comment_info.established_tests | length }} established</li>
+<li>{{ comment_info.never_worked_tests | length }} never worked</li>
+<li>{{ comment_info.unknown_baseline_tests | length }} unknown</li>
+</ul>
+{% set newly_failing_ids = comment_info.newly_failing_tests | map(attribute='id') | list %}
+{% if comment_info.established_tests | length %}
+Established:
+{{ baseline_test_list(comment_info.established_tests, newly_failing_ids) }}
+{% endif %}
+{% if comment_info.never_worked_tests | length %}
+Never worked:
+{{ test_list(comment_info.never_worked_tests) }}
+{% endif %}
+{% if comment_info.unknown_baseline_tests | length %}
+Unknown historical status:
+{{ test_list(comment_info.unknown_baseline_tests) }}
 {% endif %}
 
 {% for comparison in comment_info.comparisons %}

@@ -487,7 +487,9 @@ class TestControllers(BaseTestCase):
 
         set_avg_time(TestPlatform.linux, "build", 100)
 
-        mock_gd.query.filter.assert_called_once_with(mock_gd.key == 'avg_build_count_linux')
+        self.assertEqual(mock_gd.query.filter.call_count, 2)
+        mock_gd.query.filter.assert_any_call(mock_gd.key == 'avg_build_count_linux')
+        mock_gd.query.filter.assert_any_call(mock_gd.key == 'avg_build_time_linux')
         self.assertEqual(mock_gd.call_count, 2)
         self.assertEqual(mock_g.db.add.call_count, 2)
         mock_g.db.commit.assert_called_once()
@@ -4940,3 +4942,49 @@ class TestCiNoneDereferenceGuards(BaseTestCase):
         self.assertEqual(count_entry.value, '1')
         self.assertIsNotNone(val_entry)
         self.assertEqual(val_entry.value, '42')
+
+    def test_set_avg_time_missing_count_key(self):
+        """set_avg_time recovers when avg_<type>_time_<platform> exists without count."""
+        from mod_ci.controllers import set_avg_time
+
+        g.db.add(GeneralData(f'avg_prep_time_{TestPlatform.linux.value}', '99'))
+        g.db.commit()
+
+        set_avg_time(TestPlatform.linux, 'prep', 42)
+
+        count_entry = GeneralData.query.filter(
+            GeneralData.key == f'avg_prep_count_{TestPlatform.linux.value}').first()
+        val_entry = GeneralData.query.filter(
+            GeneralData.key == f'avg_prep_time_{TestPlatform.linux.value}').first()
+        self.assertIsNotNone(count_entry)
+        self.assertEqual(count_entry.value, '1')
+        self.assertEqual(val_entry.value, '42')
+
+    @mock.patch('mod_ci.controllers.delete_instance')
+    @mock.patch('mod_ci.controllers.get_compute_service_object')
+    @mock.patch('mod_ci.controllers.update_build_badge')
+    @mock.patch('github.Github.get_repo')
+    def test_progress_completed_fast_forward_ignores_earlier_pr_row(
+            self, mock_repo, mock_update_build_badge, mock_get_compute_service_object,
+            mock_delete_instance):
+        """Fast-forward SHA with earlier PR row does not let older commit overwrite fetch_commit."""
+        from mod_ci.controllers import progress_type_request
+        from mod_test.models import TestType
+        from run import log
+
+        earlier_pr = Test(TestPlatform.linux, TestType.pull_request, 1, 'pull_request', 'ffcommit999', 1)
+        older_commit = Test(TestPlatform.linux, TestType.commit, 1, 'master', 'oldercommit111', 1)
+        newer_commit = Test(TestPlatform.linux, TestType.commit, 1, 'master', 'ffcommit999', 1)
+        g.db.add_all([earlier_pr, older_commit, newer_commit])
+
+        fc = GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').first()
+        fc.value = 'ffcommit999'
+        g.db.commit()
+
+        request = MagicMock()
+        request.form = {'status': 'completed', 'message': 'Done'}
+
+        response = progress_type_request(log, older_commit, older_commit.id, request)
+        self.assertTrue(response)
+        updated_fc = GeneralData.query.filter(GeneralData.key == f'fetch_commit_{TestPlatform.linux.value}').first()
+        self.assertEqual(updated_fc.value, 'ffcommit999')

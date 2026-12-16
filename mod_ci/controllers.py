@@ -2557,7 +2557,11 @@ def progress_type_request(log, test, test_id, request) -> bool:
             safe_db_commit(g.db, f"updating fetch commit for {test.platform.value}")
         else:
             fetch_commit = Test.query.filter(
-                and_(Test.commit == commit.value, Test.platform == test.platform)
+                and_(
+                    Test.commit == commit.value,
+                    Test.platform == test.platform,
+                    Test.test_type == TestType.commit
+                )
             ).first()
             if fetch_commit is None or test.id > fetch_commit.id:
                 commit.value = test.commit
@@ -2957,26 +2961,24 @@ def set_avg_time(platform, process_type: str, time_taken: int) -> None:
     count_key = "avg_" + str(process_type) + "_count_" + platform.value
 
     current_avg_count = GeneralData.query.filter(GeneralData.key == count_key).first()
+    current_average = GeneralData.query.filter(GeneralData.key == val_key).first()
 
-    # adding average data the first time
-    if current_avg_count is None:
-        avg_count_GD = GeneralData(count_key, str(1))
-        avg_time_GD = GeneralData(val_key, str(time_taken))
-        g.db.add(avg_count_GD)
-        g.db.add(avg_time_GD)
-
+    # adding average data the first time or recovering from partial state
+    if current_avg_count is None and current_average is None:
+        g.db.add(GeneralData(count_key, str(1)))
+        g.db.add(GeneralData(val_key, str(time_taken)))
+    elif current_avg_count is None:
+        g.db.add(GeneralData(count_key, str(1)))
+        current_average.value = str(time_taken)
+    elif current_average is None:
+        current_avg_count.value = str(1)
+        g.db.add(GeneralData(val_key, str(time_taken)))
     else:
-        current_average = GeneralData.query.filter(GeneralData.key == val_key).first()
-        if current_average is None:
-            current_avg_count.value = str(1)
-            avg_time_GD = GeneralData(val_key, str(time_taken))
-            g.db.add(avg_time_GD)
-        else:
-            avg_count = int(current_avg_count.value)
-            avg_value = int(float(current_average.value))
-            new_average = ((avg_value * avg_count) + time_taken) / (avg_count + 1)
-            current_avg_count.value = str(avg_count + 1)
-            current_average.value = str(new_average)
+        avg_count = int(current_avg_count.value)
+        avg_value = int(float(current_average.value))
+        new_average = ((avg_value * avg_count) + time_taken) / (avg_count + 1)
+        current_avg_count.value = str(avg_count + 1)
+        current_average.value = str(new_average)
 
     safe_db_commit(g.db, f"updating average {process_type} time for {platform.value}")
 

@@ -667,6 +667,10 @@ def delete_expired_instances(compute, max_runtime, project, zone, db, repository
                 continue  # Skip to next instance if commit failed
             _notify_expired_test_on_github(repository, test, test_id, platform_name, message, log)
 
+        if PendingDeletion.query.filter(PendingDeletion.vm_name == vm_name).first() is not None:
+            log.debug(f"Deletion already pending for expired VM {vm_name}")
+            continue
+
         # Delete VM instance with tracking for verification
         try:
             operation = delete_instance_with_tracking(

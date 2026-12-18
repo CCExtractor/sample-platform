@@ -128,7 +128,7 @@ def derive_output_status(rf: TestResultFile) -> str:
     """Classify a single output file: pass, fail, or missing_output."""
     if is_dummy_row(rf):
         return 'missing_output'
-    if rf.got is None:
+    if rf.got is None or _check_output_acceptable(rf):
         return 'pass'
     return 'fail'
 

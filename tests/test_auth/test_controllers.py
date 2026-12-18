@@ -699,3 +699,26 @@ class ManageUsers(BaseTestCase):
         mock_form.return_value.validate_on_submit.assert_called_once()
         mock_g.db.commit.assert_called_once()
         mock_url_for.assert_called_once_with('.login')
+
+      def test_login_after_deactivate_does_not_crash(self):
+          """Deactivated account must fail login gracefully, not raise UnknownHashError (HTTP 500)."""
+          self.create_user_with_role(
+              self.user.name, self.user.email, self.user.password, Role.admin)
+          user = User.query.filter(User.email == self.user.email).first()
+          user_id = user.id
+  
+          with self.app.test_client() as c:
+              c.post("/account/login", data=self.create_login_form_data(self.user.email, self.user.password))
+              c.post(url_for('auth.deactivate', uid=user_id), data=dict(submit=True), follow_redirects=True)
+  
+          deactivated_email = f"unknown{user_id}@ccextractor.org"
+          with self.app.test_client() as c:
+              response = c.post(
+                  "/account/login",
+                  data=self.create_login_form_data(deactivated_email, "anything"),
+                  follow_redirects=True
+              )
+  
+          self.assertNotEqual(response.status_code, 500)
+          self.assertEqual(response.status_code, 200)
+          self.assert_template_used('auth/login.html')

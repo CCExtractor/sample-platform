@@ -667,7 +667,7 @@ def deactivate(uid):
                 # Deactivate user
                 usr.name = f"Anonymous {usr.id}"
                 usr.email = f"unknown{usr.id}@ccextractor.org"
-                usr.password = User.create_random_password(16)
+                usr.password = User.generate_hash(User.create_random_password(16))
                 g.db.commit()
                 if g.user.role == Role.admin:
                     return redirect(url_for('.users'))

@@ -1,9 +1,10 @@
 import time
 from unittest import mock
 
-from flask import url_for
+from flask import g, url_for
 from werkzeug.exceptions import Forbidden, NotFound
 
+from mod_api.models.api_token import ApiToken
 from mod_auth.controllers import (fetch_username_from_token,
                                   generate_hmac_hash, github_token_validity,
                                   send_reset_email)
@@ -22,6 +23,10 @@ class MockUser:
         self.password = password
         self.github_token = github_token
         self.role = role
+
+    def mark_deactivated(self) -> None:
+        """Mimic User.mark_deactivated without touching the database."""
+        self.deactivated_at = "now"
 
 
 class TestSignUp(BaseTestCase):
@@ -699,3 +704,79 @@ class ManageUsers(BaseTestCase):
         mock_form.return_value.validate_on_submit.assert_called_once()
         mock_g.db.commit.assert_called_once()
         mock_url_for.assert_called_once_with('.login')
+class TestDeactivationEndsAccess(BaseTestCase):
+    """Test that deactivating an account ends its browser sessions and API tokens."""
+
+    def _login(self, client):
+        """Log the test user in through the login form."""
+        return client.post(
+            '/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+
+    def _get_user(self):
+        """Fetch the test user from the database."""
+        return User.query.filter(User.email == self.user.email).first()
+
+    def test_existing_session_ends_once_account_is_deactivated(self):
+        """A browser session created before deactivation must stop working."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        with self.app.test_client() as client:
+            self._login(client)
+            self.assertEqual(client.get('/account/users').status_code, 200)
+
+            self._get_user().mark_deactivated()
+            g.db.commit()
+
+            response = client.get('/account/users')
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/account/login', response.location)
+
+    def test_classic_route_revokes_api_tokens(self):
+        """Deactivating through the classic route must revoke the user's API tokens."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.user)
+        user_id = self._get_user().id
+        token = ApiToken(user_id, 'test-token', 'hash', 'prefix', [])
+        g.db.add(token)
+        g.db.commit()
+        self.assertFalse(token.is_revoked)
+
+        with self.app.test_client() as client:
+            self._login(client)
+            response = client.post(f'/account/deactivate/{user_id}', data={'submit': True})
+
+        self.assertEqual(response.status_code, 302)
+        # Deactivation anonymises the email, so look the user up by id.
+        self.assertTrue(User.query.filter(User.id == user_id).first().is_deactivated)
+        self.assertTrue(ApiToken.query.filter(ApiToken.user_id == user_id).first().is_revoked)
+
+    def test_admin_deactivating_own_account_logs_out(self):
+        """An admin who deactivates their own account must be logged out."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        user = self._get_user()
+        with self.app.test_client() as client:
+            self._login(client)
+            response = client.post(f'/account/deactivate/{user.id}', data={'submit': True})
+            self.assertEqual(response.status_code, 302)
+            self.assertIn('/account/login', response.location)
+
+            response = client.get('/account/users')
+
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('/account/login', response.location)
+
+    def test_admin_deactivating_other_user_keeps_own_session(self):
+        """An admin deactivating someone else must stay logged in."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        other = User('other_user', Role.user, 'other_user@example.com', User.generate_hash('other_pwd'))
+        g.db.add(other)
+        g.db.commit()
+        with self.app.test_client() as client:
+            self._login(client)
+            response = client.post(f'/account/deactivate/{other.id}', data={'submit': True})
+            self.assertEqual(response.status_code, 302)
+            self.assertIn('/account/users', response.location)
+
+            response = client.get('/account/users')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(User.query.filter(User.id == other.id).first().is_deactivated)

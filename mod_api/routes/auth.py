@@ -548,6 +548,7 @@ def deactivate_user(user_id):
     user.name = f'Anonymous {user.id}'
     user.email = f'unknown{user.id}@ccextractor.org'
     user.password = User.generate_hash(User.create_random_password(16))
+    user.mark_deactivated()
 
     revoked = 0
     for token in ApiToken.query.filter(ApiToken.user_id == user.id).all():

@@ -214,10 +214,11 @@ def _validate_regression_test_ids(regression_test_ids, allow_inactive=False):
                 if allow_inactive else
                 'Some regression test IDs are inactive or do not exist.'
             )
+            details_key = 'missing_ids' if allow_inactive else 'inactive_ids'
             return None, make_error_response(
                 'unprocessable',
                 error_message,
-                details={'inactive_ids': unavailable_ids},
+                details={details_key: unavailable_ids},
                 http_status=422,
             )
     else:

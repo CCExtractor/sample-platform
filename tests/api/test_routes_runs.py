@@ -31,6 +31,26 @@ class TestRoutesRuns(ApiTestCase):
         artifact_patcher.start()
         self.addCleanup(artifact_patcher.stop)
 
+    def _create_regression_test(self, *, active):
+        """Create a regression test with the requested activation state."""
+        from mod_regression.models import (
+            Category,
+            InputType,
+            OutputType,
+            RegressionTest,
+        )
+
+        category = Category('draft-verification', 'Draft verification tests')
+        g.db.add(category)
+        g.db.commit()
+
+        regression_test = RegressionTest(
+            1, 'command', InputType.file, OutputType.file, category.id, 0)
+        regression_test.active = active
+        g.db.add(regression_test)
+        g.db.commit()
+        return regression_test
+
     def test_list_runs(self):
         token = self.get_token('runs_user@local.com',
                                'userpass123', 't1', scopes=['runs:read'])
@@ -124,7 +144,18 @@ class TestRoutesRuns(ApiTestCase):
 
     @patch('run.config')
     def test_create_run(self, mock_config):
-        mock_config.get.side_effect = lambda k, d='': 'testowner' if k == 'GITHUB_OWNER' else 'testrepo'
+        mock_config.get.side_effect = lambda k, d='': {
+            'GITHUB_OWNER': 'testowner',
+            'GITHUB_REPOSITORY': 'testrepo',
+        }.get(k, d)
+
+        from mod_customized.models import CustomizedTest
+        from mod_regression.models import RegressionTest
+
+        draft_test = self._create_regression_test(active=False)
+        expected_active_ids = {
+            test.id for test in RegressionTest.query.filter_by(active=True).all()
+        }
 
         token = self.get_token('runs_admin@local.com',
                                'adminpass123', 't4', scopes=['runs:write'])
@@ -140,10 +171,10 @@ class TestRoutesRuns(ApiTestCase):
             content_type='application/json',
             headers={
                 'Authorization': f'Bearer {token}'})
-        # Empty regression_test_ids gives 400 validation error
+        # Empty regression_test_ids gives 400 validation error.
         self.assertEqual(res.status_code, 400)
 
-        # Test omitting regression_test_ids completely (it fetches active)
+        # Omitting IDs selects every active test, but never an inactive draft.
         payload.pop('regression_test_ids')
         res = self.client.post(
             '/api/v1/runs',
@@ -153,6 +184,14 @@ class TestRoutesRuns(ApiTestCase):
                 'Authorization': f'Bearer {token}'})
         self.assertEqual(res.status_code, 202)
         self.assertIn('run_id', res.json)
+        selected_ids = {
+            row.regression_id
+            for row in CustomizedTest.query.filter_by(
+                test_id=res.json['run_id']
+            ).all()
+        }
+        self.assertSetEqual(selected_ids, expected_active_ids)
+        self.assertNotIn(draft_test.id, selected_ids)
 
     def test_get_run(self):
         token = self.get_token('runs_user@local.com',
@@ -269,42 +308,104 @@ class TestRoutesRuns(ApiTestCase):
 
     @patch('run.config')
     def test_create_run_allows_inactive_regression_test_for_main_repo(self, mock_config):
-        mock_config.get.side_effect = lambda k, d='': 'testowner' if k == 'GITHUB_OWNER' else 'testrepo'
+        mock_config.get.side_effect = lambda k, d='': {
+            'GITHUB_OWNER': 'testowner',
+            'GITHUB_REPOSITORY': 'testrepo',
+        }.get(k, d)
 
+        from mod_auth.models import Role, User
         from mod_customized.models import CustomizedTest
-        from mod_regression.models import (Category, InputType, OutputType,
-                                           RegressionTest)
-        cat = Category('testcat', 'desc')
-        g.db.add(cat)
-        g.db.commit()
-        reg_test = RegressionTest(
-            1, 'command', InputType.file, OutputType.file, cat.id, 0)
-        reg_test.active = False
-        g.db.add(reg_test)
-        g.db.flush()
-        reg_test_id = reg_test.id
+
+        draft_test = self._create_regression_test(active=False)
+        tester = User(
+            'runs_tester', Role.tester, 'runs_tester@local.com',
+            User.generate_hash('rolepass123'))
+        contributor = User(
+            'runs_contributor', Role.contributor, 'runs_contributor@local.com',
+            User.generate_hash('rolepass123'))
+        g.db.add_all([tester, contributor])
         g.db.commit()
 
-        token = self.get_token('runs_admin@local.com',
-                               'adminpass123', 't11', scopes=['runs:write'])
+        role_users = [
+            (self.admin.email, 'adminpass123', 'main_admin_draft', 'a' * 40),
+            ('runs_tester@local.com', 'rolepass123', 'main_tester_draft', 'b' * 40),
+            ('runs_contributor@local.com', 'rolepass123', 'main_contributor_draft', 'c' * 40),
+        ]
+        for email, password, token_name, commit_sha in role_users:
+            token = self.get_token(
+                email, password, token_name, scopes=['runs:write'])
+            payload = {
+                'commit_sha': commit_sha,
+                'platform': 'windows',
+                'repository': 'testowner/testrepo',
+                'regression_test_ids': [draft_test.id],
+            }
+            res = self.client.post(
+                '/api/v1/runs',
+                data=json.dumps(payload),
+                content_type='application/json',
+                headers={'Authorization': f'Bearer {token}'})
+            self.assertEqual(res.status_code, 202, res.json)
+            self.assertIn('run_id', res.json)
+            self.assertIsNotNone(CustomizedTest.query.filter_by(
+                test_id=res.json['run_id'],
+                regression_id=draft_test.id,
+            ).first())
+
+    @patch('run.config')
+    def test_create_run_rejects_non_privileged_role_for_main_repo(self, mock_config):
+        mock_config.get.side_effect = lambda k, d='': {
+            'GITHUB_OWNER': 'testowner',
+            'GITHUB_REPOSITORY': 'testrepo',
+        }.get(k, d)
+
+        token = self.get_token(
+            'runs_user@local.com', 'userpass123', 'main_user_forbidden',
+            scopes=['runs:write'])
         payload = {
-            'commit_sha': 'a' * 40,
+            'commit_sha': 'd' * 40,
             'platform': 'windows',
             'repository': 'testowner/testrepo',
-            'regression_test_ids': [reg_test_id]
+            'regression_test_ids': [1],
         }
         res = self.client.post(
             '/api/v1/runs',
             data=json.dumps(payload),
             content_type='application/json',
-            headers={
-                'Authorization': f'Bearer {token}'})
-        self.assertEqual(res.status_code, 202)
-        self.assertIn('run_id', res.json)
-        self.assertIsNotNone(CustomizedTest.query.filter_by(
-            test_id=res.json['run_id'],
-            regression_id=reg_test_id,
-        ).first())
+            headers={'Authorization': f'Bearer {token}'})
+
+        self.assertEqual(res.status_code, 403)
+        self.assertIn(
+            'Only admins, testers, and contributors',
+            res.json['message'])
+
+    @patch('run.config')
+    def test_create_run_rejects_nonexistent_regression_test_for_main_repo(
+            self, mock_config):
+        mock_config.get.side_effect = lambda k, d='': {
+            'GITHUB_OWNER': 'testowner',
+            'GITHUB_REPOSITORY': 'testrepo',
+        }.get(k, d)
+
+        token = self.get_token(
+            'runs_admin@local.com', 'adminpass123', 'main_missing_id',
+            scopes=['runs:write'])
+        payload = {
+            'commit_sha': 'e' * 40,
+            'platform': 'windows',
+            'repository': 'testowner/testrepo',
+            'regression_test_ids': [999999],
+        }
+        res = self.client.post(
+            '/api/v1/runs',
+            data=json.dumps(payload),
+            content_type='application/json',
+            headers={'Authorization': f'Bearer {token}'})
+
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual(
+            res.json['message'], 'Some regression test IDs do not exist.')
+        self.assertEqual(res.json['details'], {'missing_ids': [999999]})
 
     @patch('run.config')
     def test_create_run_rejects_inactive_regression_test_for_fork(self, mock_config):
@@ -340,6 +441,7 @@ class TestRoutesRuns(ApiTestCase):
                 'Authorization': f'Bearer {token}'})
         self.assertEqual(res.status_code, 422)
         self.assertIn('inactive', res.json['message'])
+        self.assertEqual(res.json['details'], {'inactive_ids': [reg_test.id]})
 
     def test_create_run_fork_owner_can_trigger(self):
         # Verify that a user who owns a fork can trigger a run on it
@@ -462,7 +564,13 @@ class TestRoutesRuns(ApiTestCase):
         self.assertEqual(res.status_code, 404)
         self.assertEqual(res.json['code'], 'not_found')
 
-    def test_create_run_non_admin_forbidden(self):
+    @patch('run.config')
+    def test_create_run_non_admin_forbidden(self, mock_config):
+        mock_config.get.side_effect = lambda k, d='': {
+            'GITHUB_OWNER': 'testowner',
+            'GITHUB_REPOSITORY': 'testrepo',
+        }.get(k, d)
+
         token = self.get_token(
             'runs_user@local.com',
             'userpass123',
@@ -480,6 +588,9 @@ class TestRoutesRuns(ApiTestCase):
             headers={
                 'Authorization': f'Bearer {token}'})
         self.assertEqual(res.status_code, 403)
+        self.assertIn(
+            'Only admins, testers, and contributors',
+            res.json['message'])
 
     def test_list_runs_pagination(self):
         # BaseTestCase.setUp creates 2 Test objects; this setUp creates 1 more = 3 total

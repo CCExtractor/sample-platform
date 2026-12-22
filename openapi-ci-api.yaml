@@ -571,8 +571,10 @@ paths:
       summary: Trigger a new CI run
       operationId: createRun
       description: >
-        Requires runs:write scope and contributor role or above.
-        The regression_test_ids set is validated against active tests only.
+        Requires runs:write scope. For the configured main repository, only
+        admins, testers, and contributors can queue runs; explicitly supplied
+        inactive IDs are accepted for draft verification. On forks, callers
+        must own the repository and explicitly supplied IDs must be active.
         If omitted, all active regression tests are used.
       security:
         - bearerAuth: []
@@ -4010,7 +4012,11 @@ components:
               id: 9317
 
     UnprocessableEntity:
-      description: Request is valid JSON but semantically invalid
+      description: >-
+        Request is valid JSON but semantically invalid. For POST /runs,
+        inactive or nonexistent IDs on forks are returned in details.inactive_ids;
+        nonexistent IDs on the configured main repository are returned in
+        details.missing_ids.
       content:
         application/json:
           schema:
@@ -4292,9 +4298,11 @@ components:
             minimum: 1
             maximum: 2147483647
           description: >
-            Optional subset of active regression test IDs.
-            If omitted, all active tests are used.
-            Inactive test IDs are rejected with 422.
+            Optional subset of existing regression test IDs.
+            Inactive IDs are accepted only for the configured main repository,
+            allowing draft tests to be verified before activation. On forks,
+            inactive or nonexistent IDs are rejected with 422. If omitted,
+            all active tests are used.
 
     Run:
       type: object

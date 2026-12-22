@@ -89,6 +89,44 @@ def _forbidden_reason(filename, head):
     return None
 
 
+def _commit_moved_file(source, destination, queued_id, action):
+    """Move a queued file into storage and commit the pending rows.
+
+    A failed move rolls the pending rows back. A failed commit rolls them
+    back and returns the file to the queue so the upload can be retried.
+    Returns an API error response on failure, or None on success.
+    """
+    try:
+        os.rename(source, destination)
+    except OSError as e:
+        g.db.rollback()
+        g.log.warning(f'could not move queued file {source} to '
+                      f'{destination}: {e}')
+        return make_error_response(
+            'internal_error',
+            f'The uploaded file for queued sample {queued_id} could not be '
+            'stored.',
+            http_status=500)
+
+    try:
+        g.db.commit()
+    except Exception:
+        g.db.rollback()
+        try:
+            os.rename(destination, source)
+        except OSError as e:
+            g.log.warning(f'could not restore queued file {source} from '
+                          f'{destination}: {e}')
+        g.log.exception(f'could not commit {action} queued sample '
+                        f'{queued_id}')
+        return make_error_response(
+            'internal_error',
+            f'The uploaded file for queued sample {queued_id} could not be '
+            'stored.',
+            http_status=500)
+    return None
+
+
 @mod_api.route('/samples/upload', methods=['POST'])
 @require_scope(Scope.RUNS_WRITE)
 def upload_sample():
@@ -281,34 +319,9 @@ def finalize_queued_sample(queued_id, validated_data=None):
         data['parameters'], data['notes'],
     ))
     g.db.delete(queued)
-    try:
-        os.rename(source, destination)
-    except OSError as e:
-        g.db.rollback()
-        g.log.warning(f'could not move queued file {source} to '
-                      f'{destination}: {e}')
-        return make_error_response(
-            'internal_error',
-            f'The uploaded file for queued sample {queued_id} could not be '
-            'stored.',
-            http_status=500)
-
-    try:
-        g.db.commit()
-    except Exception:
-        g.db.rollback()
-        try:
-            os.rename(destination, source)
-        except OSError as e:
-            g.log.warning(f'could not restore queued file {source} from '
-                          f'{destination}: {e}')
-        g.log.exception(f'could not commit finalized queued sample '
-                        f'{queued_id}')
-        return make_error_response(
-            'internal_error',
-            f'The uploaded file for queued sample {queued_id} could not be '
-            'stored.',
-            http_status=500)
+    err = _commit_moved_file(source, destination, queued_id, 'finalized')
+    if err is not None:
+        return err
 
     g.log.info(f'queued sample {queued_id} finalized as sample {sample.id} '
                f'via API by {g.api_user.id}')
@@ -362,33 +375,9 @@ def link_queued_sample(queued_id, validated_data=None):
     filename = extra.filename
     destination = _repo('TestFiles', 'extra', filename)
     g.db.delete(queued)
-    try:
-        os.rename(source, destination)
-    except OSError as e:
-        g.db.rollback()
-        g.log.warning(f'could not move queued file {source} to '
-                      f'{destination}: {e}')
-        return make_error_response(
-            'internal_error',
-            f'The uploaded file for queued sample {queued_id} could not be '
-            'stored.',
-            http_status=500)
-
-    try:
-        g.db.commit()
-    except Exception:
-        g.db.rollback()
-        try:
-            os.rename(destination, source)
-        except OSError as e:
-            g.log.warning(f'could not restore queued file {source} from '
-                          f'{destination}: {e}')
-        g.log.exception(f'could not commit linked queued sample {queued_id}')
-        return make_error_response(
-            'internal_error',
-            f'The uploaded file for queued sample {queued_id} could not be '
-            'stored.',
-            http_status=500)
+    err = _commit_moved_file(source, destination, queued_id, 'linked')
+    if err is not None:
+        return err
 
     g.log.info(f'queued sample {queued_id} linked to sample {sample.id} as '
                f'extra file {extra.id} via API by {g.api_user.id}')

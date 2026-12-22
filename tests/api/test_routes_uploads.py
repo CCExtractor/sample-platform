@@ -7,7 +7,9 @@ from flask import g
 
 from mod_api.middleware.rate_limit import _rate_limit_store
 from mod_auth.models import Role, User
+from mod_home.models import CCExtractorVersion
 from mod_sample.models import ExtraFile, ForbiddenExtension, Sample
+from mod_upload.controllers import add_sample_to_queue
 from mod_upload.models import QueuedSample
 from tests.api.base import ApiTestCase
 
@@ -250,3 +252,67 @@ class TestRoutesUploads(ApiTestCase):
         # The upload stays queued when the link cannot be made.
         self.assertIsNotNone(
             QueuedSample.query.filter(QueuedSample.id == queued_id).first())
+
+    @mock.patch('mod_api.routes.uploads.os.rename')
+    @mock.patch('mod_api.routes.uploads.os.remove')
+    @mock.patch('mod_api.routes.uploads.open', new_callable=mock.mock_open)
+    def test_upload_losing_a_race_is_a_conflict(self, _open, remove, rename):
+        headers = self._admin('race1')
+        self._queue_row(self.admin_id)
+
+        # Hide the winner from the pre-check so the commit hits the
+        # unique constraint, as it does for a concurrent upload.
+        with mock.patch.object(QueuedSample, 'query') as query:
+            query.filter.return_value.first.return_value = None
+            res = self._upload(headers)
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json['code'], 'conflict')
+        self.assertEqual(res.json['details'], {'sha': SHA})
+        remove.assert_called_once_with(_open.call_args.args[0])
+        rename.assert_not_called()
+        self.assertEqual(
+            QueuedSample.query.filter(QueuedSample.sha == SHA).count(), 1)
+
+    @mock.patch('mod_api.routes.uploads.os.rename')
+    @mock.patch('mod_api.routes.uploads.os.path.isfile', return_value=True)
+    def test_finalize_of_known_content_is_a_conflict(self, _isfile, rename):
+        headers = self._admin('race2')
+        g.db.add(Sample(SHA, 'ts', 'already_here'))
+        g.db.commit()
+        queued_id = self._queue_row(self.admin_id)
+        version = CCExtractorVersion.query.first().version
+
+        res = self.client.post(
+            f'/api/v1/queued-samples/{queued_id}/finalize',
+            json={'version': version, 'platform': 'linux',
+                  'parameters': '-out=srt', 'notes': 'note'},
+            headers=headers)
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json['details'], {'sha': SHA})
+        rename.assert_not_called()
+        self.assertEqual(Sample.query.filter(Sample.sha == SHA).count(), 1)
+        self.assertIsNotNone(
+            QueuedSample.query.filter(QueuedSample.id == queued_id).first())
+
+    @mock.patch('mod_upload.controllers.os.rename')
+    @mock.patch('mod_upload.controllers.os.remove')
+    def test_classic_race_keeps_the_winners_file(self, remove, _rename):
+        self._queue_row(self.admin_id)
+
+        added = add_sample_to_queue(SHA, '/tmp/clip.ts', self.user_id, g.db)
+
+        self.assertFalse(added)
+        remove.assert_not_called()
+
+    @mock.patch('mod_upload.controllers.os.rename')
+    @mock.patch('mod_upload.controllers.os.remove')
+    def test_classic_race_removes_an_orphaned_file(self, remove, _rename):
+        self._queue_row(self.admin_id)
+
+        added = add_sample_to_queue(SHA, '/tmp/clip.mp4', self.user_id, g.db)
+
+        self.assertFalse(added)
+        remove.assert_called_once()
+        self.assertTrue(remove.call_args.args[0].endswith(f'{SHA}.mp4'))

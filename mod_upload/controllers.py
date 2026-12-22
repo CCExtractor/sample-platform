@@ -14,6 +14,7 @@ import requests
 from flask import (Blueprint, flash, g, make_response, redirect,
                    render_template, request, url_for)
 from github import Auth, Github
+from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
 from decorators import get_menu_entries, template_renderer
@@ -188,13 +189,13 @@ def upload():
             temp_path = os.path.join(config.get('SAMPLE_REPOSITORY', ''), 'TempFiles', filename)
             uploaded_file.save(temp_path)
             file_hash = create_hash_for_sample(temp_path)
-            if sample_already_uploaded(file_hash):
+            duplicate = sample_already_uploaded(file_hash)
+            if duplicate:
                 os.remove(temp_path)
-                form.errors['file'] = ["Sample with same hash already uploaded or queued"]
-            else:
+            elif add_sample_to_queue(file_hash, temp_path, g.user.id, g.db):
                 g.log.info("New sample added in upload queue")
-                add_sample_to_queue(file_hash, temp_path, g.user.id, g.db)
                 return redirect(url_for('.index'))
+            form.errors['file'] = ["Sample with same hash already uploaded or queued"]
     return {
         'form': form,
         'accept': form.accept,
@@ -448,7 +449,7 @@ def sample_already_uploaded(file_hash) -> bool:
     return sample is not None or queued_sample is not None
 
 
-def add_sample_to_queue(file_hash, temp_path, user_id, db) -> None:
+def add_sample_to_queue(file_hash, temp_path, user_id, db) -> bool:
     """
     Add a sample to the queue.
 
@@ -460,8 +461,8 @@ def add_sample_to_queue(file_hash, temp_path, user_id, db) -> None:
     :type user_id: int
     :param db: The database connection
     :type db: sqlalchemy.orm.scoped_session
-    :return: Nothing
-    :rtype: void
+    :return: False if the same content was queued concurrently, else True
+    :rtype: bool
     """
     from run import config
 
@@ -470,14 +471,23 @@ def add_sample_to_queue(file_hash, temp_path, user_id, db) -> None:
     filename, file_extension = os.path.splitext(uploaded_file)
     queued_sample = QueuedSample(file_hash, file_extension,
                                  filename, user_id)
+    queued_name = queued_sample.filename
     final_path = os.path.join(
-        config.get('SAMPLE_REPOSITORY', ''), 'QueuedFiles',
-        queued_sample.filename)
+        config.get('SAMPLE_REPOSITORY', ''), 'QueuedFiles', queued_name)
     # Move to queued folder
     os.rename(temp_path, final_path)
     # Add to queue
     db.add(queued_sample)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        winner = QueuedSample.query.filter(QueuedSample.sha == file_hash).first()
+        # Same hash and extension means the winning row owns this path.
+        if winner is None or winner.filename != queued_name:
+            os.remove(final_path)
+        return False
+    return True
 
 
 def upload_ftp(db, path) -> None:

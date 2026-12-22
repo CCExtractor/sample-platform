@@ -1,14 +1,17 @@
 import hashlib
 import io
 import json
+import os
+import tempfile
 from unittest import mock
 
 from flask import g
+from sqlalchemy.exc import SQLAlchemyError
 
 from mod_api.middleware.rate_limit import _rate_limit_store
 from mod_auth.models import Role, User
 from mod_sample.models import ExtraFile, ForbiddenExtension, Sample
-from mod_upload.models import QueuedSample
+from mod_upload.models import QueuedSample, Upload
 from tests.api.base import ApiTestCase
 
 CONTENT = b'\x00\x01two three four' * 64
@@ -52,6 +55,26 @@ class TestRoutesUploads(ApiTestCase):
         g.db.add(queued)
         g.db.commit()
         return queued.id
+
+    def _repo_dir(self):
+        test_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(test_dir.cleanup)
+        repo = test_dir.name
+        for directory in ('TempFiles', 'QueuedFiles', 'TestFiles',
+                          os.path.join('TestFiles', 'extra')):
+            os.makedirs(os.path.join(repo, directory))
+        config_patch = mock.patch.dict(
+            'run.config', {'SAMPLE_REPOSITORY': repo})
+        config_patch.start()
+        self.addCleanup(config_patch.stop)
+        return repo
+
+    def _queued_file(self, repo, user_id=None):
+        queued_id = self._queue_row(user_id or self.admin_id)
+        path = os.path.join(repo, 'QueuedFiles', f'{SHA}.ts')
+        with open(path, 'wb') as f:
+            f.write(CONTENT)
+        return queued_id, path
 
     def test_upload_requires_a_file_part(self):
         res = self.client.post(
@@ -250,3 +273,142 @@ class TestRoutesUploads(ApiTestCase):
         # The upload stays queued when the link cannot be made.
         self.assertIsNotNone(
             QueuedSample.query.filter(QueuedSample.id == queued_id).first())
+
+    def _finalize(self, queued_id, headers):
+        return self.client.post(
+            f'/api/v1/queued-samples/{queued_id}/finalize',
+            data=json.dumps({'version': '1.2.3', 'platform': 'linux'}),
+            content_type='application/json',
+            headers=headers)
+
+    def _link(self, queued_id, target_id, headers):
+        return self.client.post(
+            f'/api/v1/queued-samples/{queued_id}/link',
+            data=json.dumps({'sample_id': target_id}),
+            content_type='application/json',
+            headers=headers)
+
+    def _assert_upload_failure_is_retryable(self, target, error, attempt,
+                                            retry):
+        repo = self._repo_dir()
+        attempt_headers = self._admin(attempt)
+        with mock.patch(target, side_effect=error):
+            res = self._upload(attempt_headers)
+
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual(res.json['code'], 'internal_error')
+        self.assertIsNone(
+            QueuedSample.query.filter(QueuedSample.sha == SHA).first())
+        self.assertEqual(os.listdir(os.path.join(repo, 'TempFiles')), [])
+        self.assertEqual(os.listdir(os.path.join(repo, 'QueuedFiles')), [])
+
+        res = self._upload(self._admin(retry))
+
+        self.assertEqual(res.status_code, 201)
+        queued = QueuedSample.query.filter(QueuedSample.sha == SHA).first()
+        self.assertIsNotNone(queued)
+        self.assertEqual(res.json['id'], queued.id)
+        self.assertEqual(os.listdir(os.path.join(repo, 'TempFiles')), [])
+        self.assertEqual(
+            os.listdir(os.path.join(repo, 'QueuedFiles')),
+            [f'{SHA}.ts'])
+
+    def _assert_finalize_failure_is_retryable(self, target, error, attempt,
+                                              retry):
+        repo = self._repo_dir()
+        queued_id, source = self._queued_file(repo)
+        destination = os.path.join(repo, 'TestFiles', f'{SHA}.ts')
+        uploads_before = Upload.query.count()
+        attempt_headers = self._admin(attempt)
+        with mock.patch(target, side_effect=error):
+            res = self._finalize(queued_id, attempt_headers)
+
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual(res.json['code'], 'internal_error')
+        self.assertIsNone(Sample.query.filter(Sample.sha == SHA).first())
+        self.assertEqual(Upload.query.count(), uploads_before)
+        self.assertIsNotNone(
+            QueuedSample.query.filter(QueuedSample.id == queued_id).first())
+        self.assertTrue(os.path.isfile(source))
+        self.assertFalse(os.path.exists(destination))
+
+        res = self._finalize(queued_id, self._admin(retry))
+
+        self.assertEqual(res.status_code, 201)
+        sample = Sample.query.filter(Sample.sha == SHA).first()
+        self.assertIsNotNone(sample)
+        self.assertIsNotNone(
+            Upload.query.filter(Upload.sample_id == sample.id).first())
+        self.assertIsNone(
+            QueuedSample.query.filter(QueuedSample.id == queued_id).first())
+        self.assertFalse(os.path.exists(source))
+        with open(destination, 'rb') as stored:
+            self.assertEqual(stored.read(), CONTENT)
+
+    def _assert_link_failure_is_retryable(self, target, error, attempt, retry,
+                                          label):
+        repo = self._repo_dir()
+        queued_id, source = self._queued_file(repo)
+        sample = Sample(label, 'ts', label)
+        g.db.add(sample)
+        g.db.commit()
+        target_id = sample.id
+        attempt_headers = self._admin(attempt)
+        with mock.patch(target, side_effect=error):
+            res = self._link(queued_id, target_id, attempt_headers)
+
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual(res.json['code'], 'internal_error')
+        self.assertEqual(
+            ExtraFile.query.filter_by(sample_id=target_id).count(), 0)
+        self.assertIsNotNone(
+            QueuedSample.query.filter(QueuedSample.id == queued_id).first())
+        self.assertTrue(os.path.isfile(source))
+        self.assertEqual(
+            os.listdir(os.path.join(repo, 'TestFiles', 'extra')), [])
+
+        res = self._link(queued_id, target_id, self._admin(retry))
+
+        self.assertEqual(res.status_code, 201)
+        extra = ExtraFile.query.filter_by(sample_id=target_id).first()
+        self.assertIsNotNone(extra)
+        self.assertEqual(res.json['id'], extra.id)
+        self.assertFalse(os.path.exists(source))
+        stored_path = os.path.join(
+            repo, 'TestFiles', 'extra', extra.filename)
+        with open(stored_path, 'rb') as stored:
+            self.assertEqual(stored.read(), CONTENT)
+        self.assertIsNone(
+            QueuedSample.query.filter(QueuedSample.id == queued_id).first())
+
+    def test_upload_rename_failure_leaves_no_row_or_staged_file(self):
+        self._assert_upload_failure_is_retryable(
+            'mod_api.routes.uploads.os.rename',
+            OSError('storage unavailable'), 'up14', 'up15')
+
+    def test_upload_commit_failure_cleans_up_queued_file(self):
+        self._assert_upload_failure_is_retryable(
+            'sqlalchemy.orm.Session.commit',
+            SQLAlchemyError('commit failed'), 'up16', 'up161')
+
+    def test_finalize_rename_failure_keeps_queued_upload_retryable(self):
+        self._assert_finalize_failure_is_retryable(
+            'mod_api.routes.uploads.os.rename',
+            OSError('storage unavailable'), 'up17', 'up18')
+
+    def test_finalize_commit_failure_restores_queued_file(self):
+        self._assert_finalize_failure_is_retryable(
+            'sqlalchemy.orm.Session.commit',
+            SQLAlchemyError('commit failed'), 'up19', 'up191')
+
+    def test_link_rename_failure_keeps_queued_upload_retryable(self):
+        self._assert_link_failure_is_retryable(
+            'mod_api.routes.uploads.os.rename',
+            OSError('storage unavailable'), 'up20', 'up21',
+            'target_rename_failure')
+
+    def test_link_commit_failure_restores_queued_file(self):
+        self._assert_link_failure_is_retryable(
+            'sqlalchemy.orm.Session.commit',
+            SQLAlchemyError('commit failed'), 'up22', 'up221',
+            'target_link_commit')

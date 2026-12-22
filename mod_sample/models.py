@@ -56,9 +56,9 @@ class Sample(Base):
     sha = Column(String(128), unique=True)
     extension = Column(String(64), nullable=False)
     original_name = Column(Text(), nullable=False)
-    extra_files = relationship('ExtraFile', back_populates='sample')
+    extra_files = relationship('ExtraFile', back_populates='sample', cascade='all, delete')
     tests = relationship('RegressionTest', back_populates='sample')
-    upload = relationship('Upload', uselist=False, back_populates='sample')
+    upload = relationship('Upload', uselist=False, back_populates='sample', cascade='all, delete')
     tags = relationship('Tag', secondary=sample_tag_association, back_populates='samples')
 
     def __init__(self, sha, extension, original_name) -> None:

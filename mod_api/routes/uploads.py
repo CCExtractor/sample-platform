@@ -152,10 +152,37 @@ def upload_sample():
     extension = os.path.splitext(filename)[1]
     queued = QueuedSample(sha, extension, os.path.splitext(filename)[0],
                           g.api_user.id)
+    queued_path = _repo('QueuedFiles', queued.filename)
     g.db.add(queued)
-    g.db.commit()
+    try:
+        os.rename(temp_path, queued_path)
+    except OSError as e:
+        g.db.rollback()
+        try:
+            os.remove(temp_path)
+        except OSError as cleanup_error:
+            g.log.warning(f'could not remove staged upload {temp_path}: '
+                          f'{cleanup_error}')
+        g.log.warning(f'could not move uploaded file {temp_path} to '
+                      f'{queued_path}: {e}')
+        return make_error_response(
+            'internal_error',
+            'The uploaded file could not be stored.',
+            http_status=500)
 
-    os.rename(temp_path, _repo('QueuedFiles', queued.filename))
+    try:
+        g.db.commit()
+    except Exception:
+        g.db.rollback()
+        try:
+            os.remove(queued_path)
+        except OSError as e:
+            g.log.warning(f'could not remove queued file {queued_path}: {e}')
+        g.log.exception(f'could not commit queued sample {queued.filename}')
+        return make_error_response(
+            'internal_error',
+            'The uploaded file could not be stored.',
+            http_status=500)
 
     g.log.info(f'sample {sha} queued via API by {g.api_user.id}')
     return single_response(_serialize(queued), http_status=201)
@@ -213,9 +240,10 @@ def finalize_queued_sample(queued_id, validated_data=None):
     """
     Turn a queued upload into a sample.
 
-    The file only moves into TestFiles once the rows are committed, so a
-    failure part way through leaves the upload in the queue to retry rather
-    than a sample row pointing at a file that was never placed.
+    The file moves into TestFiles before the rows are committed, and is
+    moved back if the commit fails, so a failure leaves the upload in the
+    queue to retry rather than a sample row pointing at a file that was
+    never placed.
 
     Reporting the sample as a GitHub issue, which the classic page offers
     here, is left to the classic page: it needs the platform's GitHub token
@@ -253,9 +281,34 @@ def finalize_queued_sample(queued_id, validated_data=None):
         data['parameters'], data['notes'],
     ))
     g.db.delete(queued)
-    g.db.commit()
+    try:
+        os.rename(source, destination)
+    except OSError as e:
+        g.db.rollback()
+        g.log.warning(f'could not move queued file {source} to '
+                      f'{destination}: {e}')
+        return make_error_response(
+            'internal_error',
+            f'The uploaded file for queued sample {queued_id} could not be '
+            'stored.',
+            http_status=500)
 
-    os.rename(source, destination)
+    try:
+        g.db.commit()
+    except Exception:
+        g.db.rollback()
+        try:
+            os.rename(destination, source)
+        except OSError as e:
+            g.log.warning(f'could not restore queued file {source} from '
+                          f'{destination}: {e}')
+        g.log.exception(f'could not commit finalized queued sample '
+                        f'{queued_id}')
+        return make_error_response(
+            'internal_error',
+            f'The uploaded file for queued sample {queued_id} could not be '
+            'stored.',
+            http_status=500)
 
     g.log.info(f'queued sample {queued_id} finalized as sample {sample.id} '
                f'via API by {g.api_user.id}')
@@ -280,8 +333,9 @@ def link_queued_sample(queued_id, validated_data=None):
     redirects without touching anything, so this is the behaviour it
     described rather than the behaviour it had.
 
-    As with finalize, the file moves only after the row is committed, since
-    the stored name is derived from the id the row is given.
+    As with finalize, the file moves before the rows are committed and is
+    moved back if the commit fails. The stored name is derived from the id
+    the row is given.
     """
     queued, err = _get_queued(queued_id)
     if err:
@@ -306,10 +360,35 @@ def link_queued_sample(queued_id, validated_data=None):
     g.db.add(extra)
     g.db.flush([extra])
     filename = extra.filename
+    destination = _repo('TestFiles', 'extra', filename)
     g.db.delete(queued)
-    g.db.commit()
+    try:
+        os.rename(source, destination)
+    except OSError as e:
+        g.db.rollback()
+        g.log.warning(f'could not move queued file {source} to '
+                      f'{destination}: {e}')
+        return make_error_response(
+            'internal_error',
+            f'The uploaded file for queued sample {queued_id} could not be '
+            'stored.',
+            http_status=500)
 
-    os.rename(source, _repo('TestFiles', 'extra', filename))
+    try:
+        g.db.commit()
+    except Exception:
+        g.db.rollback()
+        try:
+            os.rename(destination, source)
+        except OSError as e:
+            g.log.warning(f'could not restore queued file {source} from '
+                          f'{destination}: {e}')
+        g.log.exception(f'could not commit linked queued sample {queued_id}')
+        return make_error_response(
+            'internal_error',
+            f'The uploaded file for queued sample {queued_id} could not be '
+            'stored.',
+            http_status=500)
 
     g.log.info(f'queued sample {queued_id} linked to sample {sample.id} as '
                f'extra file {extra.id} via API by {g.api_user.id}')

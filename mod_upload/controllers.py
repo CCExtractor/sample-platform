@@ -226,6 +226,7 @@ def process_id(upload_id):
                 repo_folder = config.get('SAMPLE_REPOSITORY', '')
                 temp_path = os.path.join(repo_folder, 'QueuedFiles', queued_sample.filename)
                 final_path = os.path.join(repo_folder, 'TestFiles', queued_sample.filename)
+                moved = False
                 try:
                     extension = queued_sample.extension[1:] if len(queued_sample.extension) > 0 else ""
                     sample = Sample(queued_sample.sha, extension, queued_sample.original_name)
@@ -241,11 +242,19 @@ def process_id(upload_id):
                     )
                     g.db.add(uploaded)
                     g.db.delete(queued_sample)
+                    os.rename(temp_path, final_path)
+                    moved = True
                     g.db.commit()
                     db_committed = True
                 except Exception:
                     traceback.print_exc()
                     g.db.rollback()
+                    if moved:
+                        try:
+                            os.rename(final_path, temp_path)
+                        except OSError:
+                            traceback.print_exc()
+                    flash('Could not finalize the uploaded sample. Please try again.', 'error')
 
                 if db_committed:
                     if form.report.data == 'y':
@@ -306,7 +315,6 @@ def process_id(upload_id):
                             flash("Could not submit an issue on GitHub (did you revoke permissions for the  platform?)."
                                   " Please submit it manually.")
 
-                    os.rename(temp_path, final_path)
                     return redirect(url_for('sample.sample_by_id', sample_id=sample.id))
 
             return {

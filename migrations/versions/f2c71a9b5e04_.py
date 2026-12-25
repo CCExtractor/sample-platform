@@ -27,11 +27,11 @@ so it takes the same broken path as the CEA-708 category without being part of
 it.
 
 Note RT 140 is deliberately left alone. Its sample carries no CEA-708 data at
-all (``CC type 1: 0``), so no expected filename can make it pass; it needs a
-decision about what that test is for.
+all (``CC type 2: 0``, ``CC type 3: 0``), so no expected filename can make it
+pass; it needs a decision about what that test is for.
 
 Revision ID: f2c71a9b5e04
-Revises: e7c9b4a2d1f0
+Revises: eb7303e132c0
 Create Date: 2026-09-16 17:20:00.000000
 
 """
@@ -39,7 +39,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision = 'f2c71a9b5e04'
-down_revision = 'e7c9b4a2d1f0'
+down_revision = 'eb7303e132c0'
 branch_labels = None
 depends_on = None
 

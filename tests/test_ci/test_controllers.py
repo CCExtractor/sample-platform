@@ -328,23 +328,13 @@ class TestControllers(BaseTestCase):
         mock_g.db.commit.assert_called_once()
         mock_create_instance.assert_called_once()
 
-    @mock.patch('mod_ci.controllers.wait_for_operation')
-    @mock.patch('mod_ci.controllers.create_instance')
-    @mock.patch('mod_ci.controllers.save_xml_to_file')
-    @mock.patch('builtins.open', new_callable=mock.mock_open())
-    @mock.patch('mod_ci.controllers.g')
-    @mock.patch('mod_ci.controllers.TestProgress')
-    @mock.patch('mod_ci.controllers.GcpInstance')
-    def test_start_test_compares_against_approved_baseline(self, mock_gcp_instance, mock_test_progress,
-                                                           mock_g, mock_open_file, mock_save_xml,
-                                                           mock_create_instance, mock_wait_for_operation):
-        """The file a test is compared against must be the approved baseline (issue #1173).
+    def _setup_and_run_start_test(self, mock_gcp_instance, mock_test_progress, mock_g,
+                                  mock_create_instance, mock_wait_for_operation):
+        """Mock the artifact download/VM creation and invoke ``start_test`` once.
 
-        It used to be the previous run's own output whenever that run had recorded a
-        mismatch, which let a behavioural change promote itself to the reference.
-        Fixture ``TestResultFile(2, 2, 2, "sample_out2", "out2")`` is exactly that case:
-        a recorded ``got`` of ``out2`` for the output whose approved baseline is
-        ``sample_out2``.
+        Shared by the ``start_test`` XML-comparison tests. Callers mutate fixtures
+        (e.g. a regression test's output type) before calling this, then assert on the
+        patched ``save_xml_to_file``.
         """
         import zipfile
 
@@ -384,6 +374,27 @@ class TestControllers(BaseTestCase):
         mock_wait_for_operation.return_value = {'status': 'DONE'}
 
         start_test(mock.ANY, self.app, mock_g.db, repository, test, mock.ANY)
+
+    @mock.patch('mod_ci.controllers.wait_for_operation')
+    @mock.patch('mod_ci.controllers.create_instance')
+    @mock.patch('mod_ci.controllers.save_xml_to_file')
+    @mock.patch('builtins.open', new_callable=mock.mock_open())
+    @mock.patch('mod_ci.controllers.g')
+    @mock.patch('mod_ci.controllers.TestProgress')
+    @mock.patch('mod_ci.controllers.GcpInstance')
+    def test_start_test_compares_against_approved_baseline(self, mock_gcp_instance, mock_test_progress,
+                                                           mock_g, mock_open_file, mock_save_xml,
+                                                           mock_create_instance, mock_wait_for_operation):
+        """The file a test is compared against must be the approved baseline (issue #1173).
+
+        It used to be the previous run's own output whenever that run had recorded a
+        mismatch, which let a behavioural change promote itself to the reference.
+        Fixture ``TestResultFile(2, 2, 2, "sample_out2", "out2")`` is exactly that case:
+        a recorded ``got`` of ``out2`` for the output whose approved baseline is
+        ``sample_out2``.
+        """
+        self._setup_and_run_start_test(mock_gcp_instance, mock_test_progress, mock_g,
+                                       mock_create_instance, mock_wait_for_operation)
 
         self.assertTrue(mock_save_xml.called, "start_test wrote no test definition XML")
 
@@ -424,48 +435,12 @@ class TestControllers(BaseTestCase):
         while CCExtractor writes ``sample1.p1.svc01.p1.svc01.srt``, and the whole
         category reports no output.
         """
-        import zipfile
-
-        import requests
-        from github.Artifact import Artifact
-
-        from mod_ci.controllers import Artifact_names, start_test
-
-        mock_gcp_instance.query.filter.return_value.first.return_value = None
-        mock_test_progress.query.filter.return_value.first.return_value = None
-
         regression_test = RegressionTest.query.filter(RegressionTest.id == 1).first()
         regression_test.output_type = OutputType.cea708
         g.db.commit()
 
-        test = Test.query.first()
-        repository = MagicMock()
-
-        artifact = MagicMock(Artifact)
-        artifact.name = Artifact_names.linux if test.platform == TestPlatform.linux else Artifact_names.windows
-        artifact.workflow_run.head_sha = test.commit
-
-        class mock_zip:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def extractall(*args, **kwargs):
-                return None
-
-        repository.get_artifacts.return_value = [artifact]
-        response = requests.models.Response()
-        response.status_code = 200
-        requests.get = MagicMock(return_value=response)
-        zipfile.ZipFile = MagicMock(return_value=mock_zip())
-
-        create_mock_db_query(mock_g)
-        mock_create_instance.return_value = {'name': 'op-1', 'status': 'RUNNING'}
-        mock_wait_for_operation.return_value = {'status': 'DONE'}
-
-        start_test(mock.ANY, self.app, mock_g.db, repository, test, mock.ANY)
+        self._setup_and_run_start_test(mock_gcp_instance, mock_test_progress, mock_g,
+                                       mock_create_instance, mock_wait_for_operation)
 
         entries = []
         for call in mock_save_xml.call_args_list:

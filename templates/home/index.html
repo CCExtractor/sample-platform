@@ -20,8 +20,16 @@
                 {% endif %}
             </ul>
             <h4>Development information</h4>
+            {% if ccx_last_release %}
             <p>Last official release: <a target="_blank" href="https://github.com/CCExtractor/ccextractor/releases/tag/v{{ ccx_last_release.version }}">{{ ccx_last_release.version }}</a> (release date: {{ ccx_last_release.released }}). Regression tests for this version are available here: <a href="{{ url_for("test.ccextractor_version", ccx_version=ccx_last_release.version) }}">regression tests</a></p>
+            {% else %}
+            <p>Last official release: Not available yet.</p>
+            {% endif %}
+            {% if ccx_latest_commit %}
             <p>Latest GitHub commit: <a target="_blank" href="https://github.com/CCExtractor/ccextractor/commit/{{ ccx_latest_commit }}">{{ ccx_latest_commit }}</a>. View the <a href="{{ url_for("test.by_commit", commit_hash=ccx_latest_commit) }}">regression tests</a>.</p>
+            {% else %}
+            <p>Latest GitHub commit: Not available yet.</p>
+            {% endif %}
         </div>
         <div class="column medium-3">
             <h5>Helpful links</h5>

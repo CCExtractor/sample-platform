@@ -96,6 +96,29 @@ class TestRoutesUploads(ApiTestCase):
         self.assertIsNotNone(
             QueuedSample.query.filter(QueuedSample.sha == SHA).first())
 
+    def test_upload_of_concurrently_queued_content_keeps_winner_file(self):
+        repo = self._repo_dir()
+        winner_id, winner_path = self._queued_file(repo)
+        with open(winner_path, 'wb') as f:
+            f.write(b'winner content')
+        with mock.patch.object(QueuedSample, 'query') as queued_query:
+            queued_query.filter.return_value.first.return_value = None
+            res = self._upload(self._admin('up2e'))
+
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json['code'], 'conflict')
+        self.assertEqual(res.json['details'], {'sha': SHA})
+        self.assertEqual(
+            QueuedSample.query.filter(QueuedSample.sha == SHA).first().id,
+            winner_id)
+        self.assertEqual(os.listdir(os.path.join(repo, 'TempFiles')), [])
+        self.assertEqual(
+            os.listdir(os.path.join(repo, 'QueuedFiles')),
+            [f'{SHA}.ts'])
+        self.assertTrue(os.path.isfile(winner_path))
+        with open(winner_path, 'rb') as f:
+            self.assertEqual(f.read(), b'winner content')
+
     def test_upload_rejects_an_unusable_file_name(self):
         # secure_filename empties this one, and an empty name used to
         # resolve to the TempFiles directory and fail on open().

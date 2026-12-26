@@ -22,6 +22,7 @@ from uuid import uuid4
 
 import magic
 from flask import g, request
+from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
 from mod_api import mod_api
@@ -48,6 +49,23 @@ def _repo(*parts):
     from run import config
 
     return os.path.join(config.get('SAMPLE_REPOSITORY', ''), *parts)
+
+
+def _duplicate_response(sha):
+    """Build the API response for content already uploaded or queued."""
+    return make_error_response(
+        'conflict',
+        'A sample with this content is already uploaded or queued.',
+        details={'sha': sha},
+        http_status=409)
+
+
+def _discard_file(path, description):
+    """Remove a file that is no longer needed, logging cleanup errors."""
+    try:
+        os.remove(path)
+    except OSError as e:
+        g.log.warning(f'could not remove {description} {path}: {e}')
 
 
 def _serialize(queued):
@@ -180,27 +198,29 @@ def upload_sample():
     queued_already = QueuedSample.query.filter(
         QueuedSample.sha == sha).first()
     if stored is not None or queued_already is not None:
-        os.remove(temp_path)
-        return make_error_response(
-            'conflict',
-            'A sample with this content is already uploaded or queued.',
-            details={'sha': sha},
-            http_status=409)
+        _discard_file(temp_path, 'staged upload')
+        return _duplicate_response(sha)
 
     extension = os.path.splitext(filename)[1]
     queued = QueuedSample(sha, extension, os.path.splitext(filename)[0],
                           g.api_user.id)
-    queued_path = _repo('QueuedFiles', queued.filename)
+    queued_name = queued.filename
+    queued_path = _repo('QueuedFiles', queued_name)
     g.db.add(queued)
+    try:
+        g.db.flush([queued])
+    except IntegrityError:
+        g.db.rollback()
+        _discard_file(temp_path, 'staged upload')
+        g.log.warning(f'sample {sha} was already queued when API user '
+                      f'{g.api_user.id} uploaded it')
+        return _duplicate_response(sha)
+
     try:
         os.rename(temp_path, queued_path)
     except OSError as e:
         g.db.rollback()
-        try:
-            os.remove(temp_path)
-        except OSError as cleanup_error:
-            g.log.warning(f'could not remove staged upload {temp_path}: '
-                          f'{cleanup_error}')
+        _discard_file(temp_path, 'staged upload')
         g.log.warning(f'could not move uploaded file {temp_path} to '
                       f'{queued_path}: {e}')
         return make_error_response(
@@ -210,13 +230,18 @@ def upload_sample():
 
     try:
         g.db.commit()
+    except IntegrityError:
+        g.db.rollback()
+        winner = QueuedSample.query.filter(QueuedSample.sha == sha).first()
+        if winner is None or winner.filename != queued_name:
+            _discard_file(queued_path, 'queued file')
+        g.log.warning(f'sample {sha} was already queued when API user '
+                      f'{g.api_user.id} uploaded it')
+        return _duplicate_response(sha)
     except Exception:
         g.db.rollback()
-        try:
-            os.remove(queued_path)
-        except OSError as e:
-            g.log.warning(f'could not remove queued file {queued_path}: {e}')
-        g.log.exception(f'could not commit queued sample {queued.filename}')
+        _discard_file(queued_path, 'queued file')
+        g.log.exception(f'could not commit queued sample {queued_name}')
         return make_error_response(
             'internal_error',
             'The uploaded file could not be stored.',

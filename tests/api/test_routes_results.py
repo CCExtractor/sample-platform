@@ -211,6 +211,73 @@ class TestRoutesResults(ApiTestCase):
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.json['status'], 'identical')
 
+    def test_get_diff_oversized_files_returns_download_details(self):
+        expected_file_path = os.path.join(
+            self.test_results_dir, 'expected_hash.txt')
+        actual_file_path = os.path.join(
+            self.test_results_dir, 'actual_hash.txt')
+        too_large = 10 * 1024 * 1024 + 1
+        with open(expected_file_path, 'wb') as f:
+            f.write(b'x' * too_large)
+        with open(actual_file_path, 'wb') as f:
+            f.write(b'actual data')
+
+        with patch.dict('run.config', {'SAMPLE_REPOSITORY': self.dir_path}):
+            token = self.get_token(
+                'res_user@local.com', 'userpass123', 't5_large', scopes=['results:read'])
+            url = (
+                f'/api/v1/runs/{self.test_id}/samples/1/regression-tests/{self.reg_test_id}'
+                f'/outputs/{self.reg_out_id}/diff')
+            res = self.client.get(url, headers={'Authorization': f'Bearer {token}'})
+
+            self.assertEqual(res.status_code, 422)
+            self.assertEqual(res.json['code'], 'unprocessable')
+            details = res.json['details']
+            self.assertEqual(details['max_diff_bytes'], 10 * 1024 * 1024)
+            self.assertEqual(
+                details['expected'],
+                {
+                    'filename': 'expected_hash.txt',
+                    'size_bytes': too_large,
+                    'download_url': None,
+                    'storage_status': 'degraded',
+                },
+            )
+            self.assertEqual(
+                details['actual'],
+                {
+                    'filename': 'actual_hash.txt',
+                    'size_bytes': len(b'actual data'),
+                    'download_url': None,
+                    'storage_status': 'degraded',
+                },
+            )
+
+            with open(expected_file_path, 'wb') as f:
+                f.write(b'expected data')
+            with open(actual_file_path, 'wb') as f:
+                f.write(b'y' * too_large)
+            res = self.client.get(url, headers={'Authorization': f'Bearer {token}'})
+            self.assertEqual(res.status_code, 422)
+            self.assertEqual(
+                res.json['details']['expected'],
+                {
+                    'filename': 'expected_hash.txt',
+                    'size_bytes': len(b'expected data'),
+                    'download_url': None,
+                    'storage_status': 'degraded',
+                },
+            )
+            self.assertEqual(
+                res.json['details']['actual'],
+                {
+                    'filename': 'actual_hash.txt',
+                    'size_bytes': too_large,
+                    'download_url': None,
+                    'storage_status': 'degraded',
+                },
+            )
+
     def test_create_baseline_approval(self):
         token = self.get_token('res_admin@local.com',
                                'adminpass123', 't6', scopes=['baselines:write'])

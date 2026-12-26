@@ -274,6 +274,17 @@ def get_actual_output(run_id, sample_id, regression_id, output_id):
     }, schema=OutputFileContentSchema())
 
 
+def _diff_artifact_details(filename, size_bytes):
+    """Resolve download information for a file reported in a diff error."""
+    download_url, storage_status = resolve_artifact(f'TestResults/{filename}')
+    return {
+        'filename': filename,
+        'size_bytes': size_bytes,
+        'download_url': download_url,
+        'storage_status': storage_status,
+    }
+
+
 def _handle_missing_diff(result_file, format_type, diff_ids):
     if is_dummy_row(result_file):
         if format_type == 'unified':
@@ -332,8 +343,10 @@ def get_diff(run_id, sample_id, regression_id, output_id):
     ext = result_file.regression_test_output.correct_extension if result_file.regression_test_output else ''
     if ext:
         ext = ext.replace('/', '').replace('\\', '').replace('..', '')
-    expected_path = safe_resolve(base_path, result_file.expected + ext)
-    actual_path = safe_resolve(base_path, result_file.got + ext)
+    expected_filename = result_file.expected + ext
+    actual_filename = result_file.got + ext
+    expected_path = safe_resolve(base_path, expected_filename)
+    actual_path = safe_resolve(base_path, actual_filename)
 
     if expected_path is None or actual_path is None:
         return make_error_response('forbidden', INVALID_PATH_MSG, http_status=403)
@@ -343,9 +356,21 @@ def get_diff(run_id, sample_id, regression_id, output_id):
     if not os.path.isfile(actual_path):
         return make_error_response('not_found', 'Actual output file not found on disk.', http_status=404)
 
+    expected_size = os.path.getsize(expected_path)
+    actual_size = os.path.getsize(actual_path)
     max_diff_bytes = 10 * 1024 * 1024  # 10 MiB
-    if os.path.getsize(expected_path) > max_diff_bytes or os.path.getsize(actual_path) > max_diff_bytes:
-        return make_error_response('unprocessable', 'File too large for diff. Use download_url.', http_status=422)
+    if expected_size > max_diff_bytes or actual_size > max_diff_bytes:
+        details = {
+            'max_diff_bytes': max_diff_bytes,
+            'expected': _diff_artifact_details(expected_filename, expected_size),
+            'actual': _diff_artifact_details(actual_filename, actual_size),
+        }
+        return make_error_response(
+            'unprocessable',
+            'File too large for diff. See details for download information.',
+            details=details,
+            http_status=422,
+        )
 
     if format_type == 'unified':
         import difflib

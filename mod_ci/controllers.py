@@ -654,6 +654,10 @@ def delete_expired_instances(compute, max_runtime, project, zone, db, repository
         if currentTimestamp - creationTimestamp < datetime.timedelta(minutes=max_runtime):
             continue
 
+        if PendingDeletion.query.filter(PendingDeletion.vm_name == vm_name).first() is not None:
+            log.debug(f"Deletion already pending for expired VM {vm_name}")
+            continue
+
         # Update test status in database and on GitHub when a matching Test row exists.
         platform_name, test_id = vm_name.split('-')
         test = Test.query.filter(Test.id == test_id).first()
@@ -666,10 +670,6 @@ def delete_expired_instances(compute, max_runtime, project, zone, db, repository
             if not safe_db_commit(db, f"canceling timed-out test {test_id}"):
                 continue  # Skip to next instance if commit failed
             _notify_expired_test_on_github(repository, test, test_id, platform_name, message, log)
-
-        if PendingDeletion.query.filter(PendingDeletion.vm_name == vm_name).first() is not None:
-            log.debug(f"Deletion already pending for expired VM {vm_name}")
-            continue
 
         # Delete VM instance with tracking for verification
         try:

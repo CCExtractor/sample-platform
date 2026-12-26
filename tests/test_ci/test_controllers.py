@@ -1895,18 +1895,21 @@ class TestControllers(BaseTestCase):
     def test_delete_expired_instances_skips_already_pending_deletion(
             self, mock_log, mock_update_github, mock_delete_tracking):
         """Test delete_expired_instances skips VMs that already have a PendingDeletion record."""
-        g.db.add(PendingDeletion('linux-99999', 'op-orphan'))
+        g.db.add(PendingDeletion('linux-1', 'op-pending'))
         g.db.commit()
 
-        _, deleted_vms = self._run_delete_expired_instances(
-            ['linux-99999', 'linux-1'], mock_delete_tracking)
+        mock_repo, deleted_vms = self._run_delete_expired_instances(
+            ['linux-1', 'linux-2'], mock_delete_tracking)
 
-        self.assertEqual(deleted_vms, ['linux-1'])
+        self.assertEqual(deleted_vms, ['linux-2'])
         self.assertEqual(
             PendingDeletion.query.filter(
-                PendingDeletion.vm_name == 'linux-99999').count(), 1)
-        mock_log.debug.assert_called()
+                PendingDeletion.vm_name == 'linux-1').count(), 1)
+        self.assertEqual(self._canceled_progress_count(1), 0)
+        self.assertEqual(self._canceled_progress_count(2), 1)
+        mock_repo.get_commit.assert_called_once()
         mock_update_github.assert_called_once()
+        mock_log.debug.assert_called()
 
     @mock.patch('mod_ci.controllers.delete_instance_with_tracking')
     @mock.patch('mod_ci.controllers.update_status_on_github')

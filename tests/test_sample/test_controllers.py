@@ -45,14 +45,16 @@ class TestControllers(BaseTestCase):
         from flask import g
 
         import mod_sample.controllers
-        from mod_home.models import CCExtractorVersion, GeneralData
+        from mod_home.models import GeneralData
 
         GeneralData.query.delete()
-        CCExtractorVersion.query.delete()
         g.db.commit()
 
         reload(mod_sample.controllers)
-        response = self.app.test_client().get('/sample/sample1')
+        with mock.patch('mod_sample.controllers.CCExtractorVersion') as mock_version:
+            mock_version.query.order_by.return_value.first.return_value = None
+            response = self.app.test_client().get('/sample/sample1')
+
         self.assertEqual(response.status_code, 200)
         self.assert_template_used('sample/sample_info.html')
         self.assert_context('latest_commit', 'Unknown')

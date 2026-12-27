@@ -2274,10 +2274,11 @@ paths:
       summary: Turn a queued upload into a sample
       operationId: finalizeQueuedSample
       description: >
-        The file only moves into TestFiles once the rows are committed, so a
-        failure part way through leaves the upload in the queue to retry
-        rather than a sample row pointing at a file that was never placed.
-        Reporting the sample as a GitHub issue stays on the classic page.
+        The file moves into TestFiles before the rows are committed, and is
+        moved back if the commit fails, so a failure leaves the upload in
+        the queue to retry rather than a sample row pointing at a file that
+        was never placed. Reporting the sample as a GitHub issue stays on
+        the classic page.
       security:
         - bearerAuth: []
       x-required-scope: runs:write

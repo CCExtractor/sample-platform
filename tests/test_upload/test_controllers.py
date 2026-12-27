@@ -1,13 +1,15 @@
 import base64
+import os
+import tempfile
 from importlib import reload
 from io import BytesIO
 from unittest import mock
 
 from flask import g, url_for
 
-from mod_auth.models import Role
+from mod_auth.models import Role, User
 from mod_sample.models import Issue, Sample
-from mod_upload.models import QueuedSample
+from mod_upload.models import QueuedSample, Upload
 from tests.base import BaseTestCase, MockResponse
 
 
@@ -242,3 +244,84 @@ class TestControllers(BaseTestCase):
                     ), follow_redirects=True)
                 self.assertEqual(response.status_code, 200)
                 mock_log.error.assert_called_with("GitHub token not configured, cannot create issue")
+                mock_rename.assert_called_once()
+
+    def _assert_process_failure_is_retryable(self, filehash, target, error):
+        self.create_user_with_role(
+            self.user.name, self.user.email, self.user.password, Role.user)
+        user = User.query.filter(User.email == self.user.email).first()
+        with tempfile.TemporaryDirectory() as repo:
+            queued_dir = os.path.join(repo, 'QueuedFiles')
+            test_dir = os.path.join(repo, 'TestFiles')
+            os.makedirs(queued_dir)
+            os.makedirs(test_dir)
+            filename = f'{filehash}.ts'
+            queued_sample = QueuedSample(filehash, '.ts', 'process', user.id)
+            g.db.add(queued_sample)
+            g.db.commit()
+            queued_id = queued_sample.id
+            uploads_before = Upload.query.count()
+            source = os.path.join(queued_dir, filename)
+            destination = os.path.join(test_dir, filename)
+            with open(source, 'wb') as f:
+                f.write(b'process content')
+            form_data = dict(
+                notes='test note',
+                parameters='test parameters',
+                platform='linux',
+                version=1,
+                report='n',
+                IssueTitle='Issue Title',
+                IssueBody='Issue Body',
+                submit=True
+            )
+            with self.app.test_client() as c:
+                c.post('/account/login', data=self.create_login_form_data(
+                    self.user.email, self.user.password))
+                with mock.patch.dict('run.config', {'SAMPLE_REPOSITORY': repo}):
+                    with mock.patch(target, side_effect=error):
+                        response = c.post(
+                            url_for('upload.process_id', upload_id=queued_id),
+                            data=form_data)
+
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn(
+                        b'Could not finalize the uploaded sample.',
+                        response.data)
+                    self.assertIsNone(
+                        Sample.query.filter(Sample.sha == filehash).first())
+                    self.assertEqual(Upload.query.count(), uploads_before)
+                    self.assertIsNotNone(
+                        QueuedSample.query.filter(
+                            QueuedSample.id == queued_id).first())
+                    self.assertTrue(os.path.isfile(source))
+                    self.assertFalse(os.path.exists(destination))
+
+                    response = c.post(
+                        url_for('upload.process_id', upload_id=queued_id),
+                        data=form_data)
+
+                    self.assertEqual(response.status_code, 302)
+                    sample = Sample.query.filter(
+                        Sample.sha == filehash).first()
+                    self.assertIsNotNone(sample)
+                    self.assertIsNotNone(
+                        Upload.query.filter(
+                            Upload.sample_id == sample.id).first())
+                    self.assertIsNone(
+                        QueuedSample.query.filter(
+                            QueuedSample.id == queued_id).first())
+                    self.assertFalse(os.path.exists(source))
+                    self.assertTrue(os.path.isfile(destination))
+
+    def test_process_rename_failure_keeps_upload_queued_and_retryable(self):
+        self._assert_process_failure_is_retryable(
+            'process_rename_failure',
+            'mod_upload.controllers.os.rename',
+            OSError('storage unavailable'))
+
+    def test_process_commit_failure_restores_queued_file(self):
+        self._assert_process_failure_is_retryable(
+            'process_commit_failure',
+            'sqlalchemy.orm.Session.commit',
+            RuntimeError('commit failed'))

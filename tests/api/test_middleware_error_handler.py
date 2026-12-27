@@ -1,7 +1,9 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from flask import g
+from sqlalchemy.exc import SQLAlchemyError
 
+from mod_api.middleware.error_handler import handle_sqlalchemy_error
 from mod_api.middleware.rate_limit import _rate_limit_store
 from mod_auth.models import Role, User
 from tests.api.base import ApiTestCase
@@ -60,3 +62,9 @@ class TestMiddlewareErrorHandler(ApiTestCase):
         self.assertEqual(response.content_type, 'application/json')
         data = response.get_json()
         self.assertEqual(data['code'], 'not_found')
+
+    def test_database_error_rolls_back_the_session(self):
+        with self.app.test_request_context('/api/v1/system/health'):
+            g.db = MagicMock()
+            handle_sqlalchemy_error(SQLAlchemyError('boom'))
+            g.db.rollback.assert_called_once()

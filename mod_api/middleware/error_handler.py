@@ -1,6 +1,6 @@
 """Structured JSON error responses for API routes."""
 
-from flask import current_app, jsonify, request
+from flask import current_app, g, jsonify, request
 from marshmallow import ValidationError as MarshmallowValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -128,8 +128,11 @@ def handle_marshmallow_validation_error(error):
 
 @mod_api.errorhandler(SQLAlchemyError)
 def handle_sqlalchemy_error(error):
-    """Log database errors."""
+    """Log database errors and discard the failed transaction."""
     current_app.logger.exception(error)
+    db = g.get('db')
+    if db is not None:
+        db.rollback()
     return make_error_response(
         'internal_error',
         'An unexpected database error occurred.',

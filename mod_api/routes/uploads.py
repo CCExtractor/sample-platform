@@ -22,6 +22,7 @@ from uuid import uuid4
 
 import magic
 from flask import g, request
+from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 
 from mod_api import mod_api
@@ -48,6 +49,15 @@ def _repo(*parts):
     from run import config
 
     return os.path.join(config.get('SAMPLE_REPOSITORY', ''), *parts)
+
+
+def _duplicate_response(sha):
+    """Build the 409 returned when content is already known."""
+    return make_error_response(
+        'conflict',
+        'A sample with this content is already uploaded or queued.',
+        details={'sha': sha},
+        http_status=409)
 
 
 def _serialize(queued):
@@ -143,17 +153,19 @@ def upload_sample():
         QueuedSample.sha == sha).first()
     if stored is not None or queued_already is not None:
         os.remove(temp_path)
-        return make_error_response(
-            'conflict',
-            'A sample with this content is already uploaded or queued.',
-            details={'sha': sha},
-            http_status=409)
+        return _duplicate_response(sha)
 
     extension = os.path.splitext(filename)[1]
     queued = QueuedSample(sha, extension, os.path.splitext(filename)[0],
                           g.api_user.id)
     g.db.add(queued)
-    g.db.commit()
+    try:
+        g.db.commit()
+    except IntegrityError:
+        # A concurrent upload of the same content committed first.
+        g.db.rollback()
+        os.remove(temp_path)
+        return _duplicate_response(sha)
 
     os.rename(temp_path, _repo('QueuedFiles', queued.filename))
 
@@ -243,17 +255,22 @@ def finalize_queued_sample(queued_id, validated_data=None):
             http_status=409)
 
     destination = _repo('TestFiles', queued.filename)
-    sample = Sample(queued.sha, queued.extension.lstrip('.'),
-                    queued.original_name)
-    g.db.add(sample)
-    g.db.flush([sample])
-    g.db.add(Upload(
-        g.api_user.id, sample.id, version.id,
-        Platform.from_string(data['platform']),
-        data['parameters'], data['notes'],
-    ))
-    g.db.delete(queued)
-    g.db.commit()
+    sha = queued.sha
+    sample = Sample(sha, queued.extension.lstrip('.'), queued.original_name)
+    try:
+        g.db.add(sample)
+        g.db.flush([sample])
+        g.db.add(Upload(
+            g.api_user.id, sample.id, version.id,
+            Platform.from_string(data['platform']),
+            data['parameters'], data['notes'],
+        ))
+        g.db.delete(queued)
+        g.db.commit()
+    except IntegrityError:
+        # The queued row and its file are kept for the user to delete.
+        g.db.rollback()
+        return _duplicate_response(sha)
 
     os.rename(source, destination)
 

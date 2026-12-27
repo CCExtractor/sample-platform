@@ -1745,6 +1745,84 @@ class TestControllers(BaseTestCase):
             self.assertEqual(entry.built_commit, merge)
             self.assertEqual(entry.pr_nr, 42)
 
+    def _deliver_webhook(self, event, data):
+        """Send a signed webhook to /start-ci with the GitHub API mocked out."""
+        with mock.patch('github.Github.get_repo') as mock_repo, \
+                mock.patch('requests.get', side_effect=mock_api_request_github):
+            mock_repo.return_value.get_git_ref.return_value.object.sha = data.get('after')
+            with self.app.test_client() as c:
+                response = c.post(
+                    '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
+                    data=json.dumps(data), headers=self.generate_header(data, event))
+        self.assertEqual(response.data, b'{"msg": "EOL"}')
+
+    def _deliver_pr_webhook(self, action, commit):
+        """Send a pull_request webhook for PR 77."""
+        self._deliver_webhook('pull_request', {
+            'action': action,
+            'pull_request': {'number': 77, 'head': {'sha': commit}, 'user': {'id': 1}, 'draft': False}})
+
+    @staticmethod
+    def _platforms_queued(commit):
+        """Return the platform of every run stored for a commit, sorted by name."""
+        g.db.expire_all()
+        return sorted(t.platform.value for t in Test.query.filter(Test.commit == commit).all())
+
+    @staticmethod
+    def _add_progress(commit, status, platform=None):
+        """Add a progress entry to the runs of a commit."""
+        for entry in Test.query.filter(Test.commit == commit).all():
+            if platform is None or entry.platform == platform:
+                g.db.add(TestProgress(entry.id, status, 'test'))
+        g.db.commit()
+
+    def test_webhook_push_delivered_twice(self):
+        """A push that is delivered twice queues one run per platform."""
+        commit = 'a11ce000' * 5
+        data = {'after': commit, 'ref': 'refs/heads/master'}
+        self._deliver_webhook('push', data)
+        self._deliver_webhook('push', data)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+
+    def test_webhook_pr_delivered_twice(self):
+        """A PR event is ignored if its commit is queued, running or completed."""
+        commit = 'b22ce000' * 5
+        for action in ('opened', 'synchronize'):
+            self._deliver_pr_webhook(action, commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+        for status in (TestStatus.testing, TestStatus.completed):
+            self._add_progress(commit, status)
+            self._deliver_pr_webhook('synchronize', commit)
+            self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+
+    def test_webhook_pr_replaces_only_canceled_platform(self):
+        """Only the platform whose run was canceled is queued again."""
+        commit = 'c33ce000' * 5
+        self._deliver_pr_webhook('opened', commit)
+        self._add_progress(commit, TestStatus.canceled, TestPlatform.windows)
+        self._deliver_pr_webhook('synchronize', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows', 'windows'])
+
+    def test_webhook_pr_reopened_after_close(self):
+        """Closing cancels the queued runs, and reopening queues new ones once."""
+        commit = 'd44ce000' * 5
+        self._deliver_pr_webhook('opened', commit)
+        self._deliver_pr_webhook('closed', commit)
+        self._deliver_pr_webhook('reopened', commit)
+        self._deliver_pr_webhook('reopened', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'linux', 'windows', 'windows'])
+
+    def test_webhook_pr_reopened_after_completed_run(self):
+        """A reopened PR is tested again, but not while a run is still in progress."""
+        commit = 'e55ce000' * 5
+        self._deliver_pr_webhook('opened', commit)
+        self._add_progress(commit, TestStatus.testing)
+        self._deliver_pr_webhook('reopened', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+        self._add_progress(commit, TestStatus.completed)
+        self._deliver_pr_webhook('reopened', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'linux', 'windows', 'windows'])
+
     @mock.patch('mod_ci.controllers.delete_instance')
     @mock.patch('mod_ci.controllers.safe_db_commit')
     @mock.patch('mod_ci.controllers.is_instance_testing')

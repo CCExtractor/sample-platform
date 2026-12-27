@@ -1761,9 +1761,46 @@ def save_xml_to_file(xml_node, folder_name, file_name) -> None:
     )
 
 
-def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit=None) -> None:
+def _find_duplicate_test(commit, test_type, platform, pr_nr, rerun_finished=False):
+    """
+    Return the run that makes queuing another one for this commit redundant, if any.
+
+    Canceled runs never count, so a run that was canceled before it produced a
+    result can be replaced.
+
+    :param commit: The commit hash.
+    :type commit: str
+    :param test_type: The type of test
+    :type test_type: TestType
+    :param platform: The platform to look up
+    :type platform: TestPlatform
+    :param pr_nr: Pull Request number (0 for commits).
+    :type pr_nr: int
+    :param rerun_finished: If True, only a queued or running run counts as a duplicate.
+    :type rerun_finished: bool
+    :return: The existing run, or None
+    :rtype: Optional[Test]
+    """
+    existing = Test.query.filter(
+        Test.commit == commit,
+        Test.test_type == test_type,
+        Test.platform == platform,
+        Test.pr_nr == pr_nr,
+    ).all()
+    for test in existing:
+        replaceable = test.finished if rerun_finished else test.failed
+        if not replaceable:
+            return test
+    return None
+
+
+def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit=None,
+                   rerun_finished=False) -> None:
     """
     Add test details entry into Test model for each platform.
+
+    A platform that already has a run for this commit is skipped, so handling the
+    same webhook twice does not queue the commit twice.
 
     :param db: Database connection.
     :type db: sqlalchemy.orm.scoping.scoped_session
@@ -1779,6 +1816,8 @@ def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit
     :type pr_nr: int
     :param built_commit: SHA that CI actually built (PR merge ref), if known.
     :type built_commit: Optional[str]
+    :param rerun_finished: Queue a new run even if an earlier one already completed.
+    :type rerun_finished: bool
     :return: Nothing
     :rtype: None
     """
@@ -1801,12 +1840,18 @@ def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit
         log.debug('pull request test type detected')
         branch = "pull_request"
 
-    linux_test = Test(TestPlatform.linux, test_type, fork.id, branch, commit, pr_nr,
-                      built_commit=built_commit)
-    db.add(linux_test)
-    windows_test = Test(TestPlatform.windows, test_type, fork.id, branch, commit, pr_nr,
-                        built_commit=built_commit)
-    db.add(windows_test)
+    created = False
+    for platform in (TestPlatform.linux, TestPlatform.windows):
+        duplicate = _find_duplicate_test(commit, test_type, platform, pr_nr, rerun_finished)
+        if duplicate is not None:
+            log.info(f"Skipping {platform.value} test for commit {commit[:7]} (pr {pr_nr}): "
+                     f"test {duplicate.id} already covers it")
+            continue
+        db.add(Test(platform, test_type, fork.id, branch, commit, pr_nr,
+                    built_commit=built_commit))
+        created = True
+    if not created:
+        return
     if not safe_db_commit(db, f"adding test entries for commit {commit[:7]}"):
         log.error(f"Failed to add test entries for commit {commit}")
 
@@ -2120,8 +2165,11 @@ def start_ci():
                     pr = retry_with_backoff(lambda: repository.get_pull(number=pr_nr))
                     if pr.mergeable is not False:
                         built_commit = _merge_commit_from_pr(pr, payload.get('pull_request'))
+                        # Master may have moved while the PR was closed, so a finished
+                        # run must not stop a reopened PR from being tested again
                         add_test_entry(g.db, commit_hash, TestType.pull_request, pr_nr=pr_nr,
-                                       built_commit=built_commit)
+                                       built_commit=built_commit,
+                                       rerun_finished=action == 'reopened')
                 except GithubException as e:
                     g.log.error(f"Failed to get PR {pr_nr} after retries: {e}")
 

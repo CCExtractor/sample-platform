@@ -1357,21 +1357,16 @@ class TestControllers(BaseTestCase):
             mock_queue_test.assert_called_once()
             mock_queue_test.reset_mock()
 
-            self._assert_blocked_user_workflow_run(c, mock_repo, mock_blocked, mock_queue_test, data)
-
-    def _assert_blocked_user_workflow_run(self, client, mock_repo, mock_blocked, mock_queue_test, data):
-        """Assert blocked-user workflow_run posts error statuses without crashing."""
-        from github import Commit
-
-        mock_blocked.query.filter.return_value.first.return_value = 1
-        mock_commit = MagicMock(spec=Commit.Commit)
-        mock_repo.return_value.get_commit.return_value = mock_commit
-        response = client.post(
-            '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
-            data=json.dumps(data), headers=self.generate_header(data, 'workflow_run'))
-        self.assertEqual(response.data, b'ERROR')
-        self.assertEqual(mock_commit.create_status.call_count, 2)
-        mock_queue_test.assert_not_called()
+            from github import Commit
+            mock_blocked.query.filter.return_value.first.return_value = 1
+            mock_commit = MagicMock(spec=Commit.Commit)
+            mock_repo.return_value.get_commit.return_value = mock_commit
+            response = c.post(
+                '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
+                data=json.dumps(data), headers=self.generate_header(data, 'workflow_run'))
+            mock_queue_test.assert_not_called()
+            self.assertEqual(response.data, b'ERROR')
+            self.assertEqual(mock_commit.create_status.call_count, 2)
 
     @mock.patch('mod_ci.controllers.verify_artifacts_exist', return_value={'linux': True, 'windows': True})
     @mock.patch('github.Github.get_repo')
@@ -1416,7 +1411,12 @@ class TestControllers(BaseTestCase):
             mock_queue_test.assert_called_once()
             mock_queue_test.reset_mock()
 
-            self._assert_blocked_user_workflow_run(c, mock_repo, mock_blocked, mock_queue_test, data)
+            mock_blocked.query.filter.return_value.first.return_value = 1
+            response = c.post(
+                '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
+                data=json.dumps(data), headers=self.generate_header(data, 'workflow_run'))
+            mock_queue_test.assert_not_called()
+            self.assertEqual(response.data, b'ERROR')
 
     @mock.patch('mod_ci.controllers.verify_artifacts_exist', return_value={'linux': True, 'windows': True})
     @mock.patch('github.Github.get_repo')

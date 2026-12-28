@@ -1358,9 +1358,14 @@ class TestControllers(BaseTestCase):
             mock_queue_test.reset_mock()
 
             mock_blocked.query.filter.return_value.first.return_value = 1
+            from github import Commit
+            mock_commit = MagicMock(spec=Commit.Commit)
+            mock_repo.return_value.get_commit.return_value = mock_commit
             response = c.post(
                 '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
                 data=json.dumps(data), headers=self.generate_header(data, 'workflow_run'))
+            self.assertEqual(response.data, b'ERROR')
+            self.assertEqual(mock_commit.create_status.call_count, 2)
             mock_queue_test.assert_not_called()
             self.assertEqual(response.data, b'ERROR')
 
@@ -1408,9 +1413,14 @@ class TestControllers(BaseTestCase):
             mock_queue_test.reset_mock()
 
             mock_blocked.query.filter.return_value.first.return_value = 1
+            from github import Commit
+            mock_commit = MagicMock(spec=Commit.Commit)
+            mock_repo.return_value.get_commit.return_value = mock_commit
             response = c.post(
                 '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
                 data=json.dumps(data), headers=self.generate_header(data, 'workflow_run'))
+            self.assertEqual(response.data, b'ERROR')
+            self.assertEqual(mock_commit.create_status.call_count, 2)
             mock_queue_test.assert_not_called()
             self.assertEqual(response.data, b'ERROR')
 

@@ -2348,12 +2348,19 @@ def start_ci():
                                     user_id = pull_request.user.id
                                     if BlockedUsers.query.filter(BlockedUsers.user_id == user_id).first() is not None:
                                         g.log.warning("User Blacklisted")
-                                        github_status.post(
-                                            state=Status.ERROR,
-                                            description="CI start aborted. \
-                                            You may be blocked from accessing this functionality",
-                                            target_url=url_for('home.index', _external=True)
+                                        home_url = url_for('home.index', _external=True)
+                                        blocked_msg = (
+                                            "CI start aborted. "
+                                            "You may be blocked from accessing this functionality"
                                         )
+                                        for platform in TestPlatform:
+                                            update_status_on_github(
+                                                github_status,
+                                                Status.ERROR,
+                                                blocked_msg,
+                                                f"CI - {platform.value}",
+                                                target_url=home_url
+                                            )
                                         return 'ERROR'
                                     if builds['linux']:
                                         queue_test(github_status, commit_hash, TestType.pull_request,

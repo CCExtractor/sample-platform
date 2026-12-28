@@ -169,7 +169,9 @@ class TestControllers(BaseTestCase):
 
         self.assertEqual(response, mock_serve_download())
         mock_sample.query.filter.assert_called_once_with(mock_sample.id == 1)
-        mock_extra.query.filter.assert_called_once_with(mock_extra.id == 1)
+        mock_extra.query.filter.assert_called_once_with(
+            mock_extra.id == 1, mock_extra.sample_id == mock_sample.query.filter().first().id
+        )
 
     @mock.patch('mod_sample.controllers.serve_file_download')
     @mock.patch('mod_sample.controllers.Sample')
@@ -205,7 +207,9 @@ class TestControllers(BaseTestCase):
             download_sample_additional(1, 1)
 
         mock_sample.query.filter.assert_called_once_with(mock_sample.id == 1)
-        mock_extra.query.filter.assert_called_once_with(mock_extra.id == 1)
+        mock_extra.query.filter.assert_called_once_with(
+            mock_extra.id == 1, mock_extra.sample_id == mock_sample.query.filter().first().id
+        )
 
     def test_edit_sample(self):
         """Check if it will edit a sample."""
@@ -244,3 +248,21 @@ class TestControllers(BaseTestCase):
             response = c.post('/sample/add_tag', data=dict(name="test", description="test_description_copy"))
             tag = Tag.query.filter(Tag.name == "test", Tag.description == "test_description_copy").first()
             self.assertIsNone(tag)
+
+    def test_extra_file_cross_sample_rejected(self):
+        """Ensure download and delete reject an ExtraFile belonging to another sample."""
+        from mod_sample.models import ExtraFile
+
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        samples = Sample.query.order_by(Sample.id.asc()).all()
+        sample_a, sample_b = samples[0], samples[1]
+        extra = ExtraFile(sample_b.id, '.srt', 'belongs_to_b')
+        g.db.add(extra)
+        g.db.commit()
+
+        with self.app.test_client() as c:
+            c.post('/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+            download_resp = c.get(f'/sample/download/{sample_a.id}/additional/{extra.id}')
+            self.assertEqual(download_resp.status_code, 404)
+            delete_resp = c.get(f'/sample/delete/{sample_a.id}/additional/{extra.id}')
+            self.assertEqual(delete_resp.status_code, 404)

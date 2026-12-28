@@ -235,7 +235,7 @@ def download_sample_additional(sample_id, additional_id):
     """
     sample = Sample.query.filter(Sample.id == sample_id).first()
     if sample is not None:
-        extra = ExtraFile.query.filter(ExtraFile.id == additional_id).first()
+        extra = ExtraFile.query.filter(ExtraFile.id == additional_id, ExtraFile.sample_id == sample.id).first()
         if extra is not None:
             return serve_file_download(extra.filename, 'TestFiles', 'extra')
         raise SampleNotFoundException(f"Extra file {additional_id} for sample {sample.id} not found")
@@ -382,7 +382,7 @@ def delete_sample_additional(sample_id, additional_id):
     from run import config
     sample = Sample.query.filter(Sample.id == sample_id).first()
     if sample is not None:
-        extra = ExtraFile.query.filter(ExtraFile.id == additional_id).first()
+        extra = ExtraFile.query.filter(ExtraFile.id == additional_id, ExtraFile.sample_id == sample.id).first()
         if extra is not None:
             form = DeleteAdditionalSampleForm(request.form)
             if form.validate_on_submit():

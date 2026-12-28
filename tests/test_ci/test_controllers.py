@@ -1357,12 +1357,16 @@ class TestControllers(BaseTestCase):
             mock_queue_test.assert_called_once()
             mock_queue_test.reset_mock()
 
+            from github import Commit
             mock_blocked.query.filter.return_value.first.return_value = 1
+            mock_commit = MagicMock(spec=Commit.Commit)
+            mock_repo.return_value.get_commit.return_value = mock_commit
             response = c.post(
                 '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
                 data=json.dumps(data), headers=self.generate_header(data, 'workflow_run'))
             mock_queue_test.assert_not_called()
             self.assertEqual(response.data, b'ERROR')
+            self.assertEqual(mock_commit.create_status.call_count, 2)
 
     @mock.patch('mod_ci.controllers.verify_artifacts_exist', return_value={'linux': True, 'windows': True})
     @mock.patch('github.Github.get_repo')

@@ -1903,6 +1903,24 @@ def update_status_on_github(gh_commit: Commit.Commit, state, description, contex
         log.critical(f'Could not post to GitHub! Response: {a.data}')
 
 
+def _find_run_for_build(query):
+    """
+    Return the run that a build result applies to.
+
+    A commit has more than one run once it has been tested again. An unfinished
+    run is preferred, then a canceled one, so that a completed run keeps its
+    result. Each workflow reports separately, so the first report of a failed
+    build may already have canceled the unfinished run.
+
+    :param query: Query for the runs of one commit on one platform.
+    :type query: sqlalchemy.orm.Query
+    :return: The matching run (the oldest one if several are equally suitable), or None
+    :rtype: Optional[Test]
+    """
+    tests = query.order_by(Test.id).all()
+    return min(tests, key=lambda test: (test.finished, not test.failed), default=None)
+
+
 def deschedule_test(gh_commit: Commit.Commit, commit=None, test_type=None, platform=None, branch="master",
                     message="Tests have been cancelled", state=Status.FAILURE, test=None, db=None) -> None:
     """
@@ -1938,12 +1956,12 @@ def deschedule_test(gh_commit: Commit.Commit, commit=None, test_type=None, platf
     if test is None:
         fork_url = f"%/{g.github['repository_owner']}/{g.github['repository']}.git"
         fork = Fork.query.filter(Fork.github.like(fork_url)).first()
-        test = Test.query.filter(and_(Test.platform == platform,
-                                      Test.commit == commit,
-                                      Test.fork_id == fork.id,
-                                      Test.test_type == test_type,
-                                      Test.branch == branch,
-                                      )).first()
+        test = _find_run_for_build(Test.query.filter(and_(Test.platform == platform,
+                                                          Test.commit == commit,
+                                                          Test.fork_id == fork.id,
+                                                          Test.test_type == test_type,
+                                                          Test.branch == branch,
+                                                          )))
 
     if test is not None:
         progress = TestProgress(test.id, TestStatus.canceled, message, datetime.datetime.now())
@@ -1985,13 +2003,13 @@ def queue_test(gh_commit: Commit.Commit, commit, test_type, platform, branch="ma
         log.debug('pull request test type detected')
         branch = "pull_request"
 
-    platform_test = Test.query.filter(and_(Test.platform == platform,
-                                           Test.commit == commit,
-                                           Test.fork_id == fork.id,
-                                           Test.test_type == test_type,
-                                           Test.branch == branch,
-                                           Test.pr_nr == pr_nr
-                                           )).first()
+    platform_test = _find_run_for_build(Test.query.filter(and_(Test.platform == platform,
+                                                               Test.commit == commit,
+                                                               Test.fork_id == fork.id,
+                                                               Test.test_type == test_type,
+                                                               Test.branch == branch,
+                                                               Test.pr_nr == pr_nr
+                                                               )))
 
     if platform_test is None:
         log.error(f"No test record found for commit {commit[:8]}, platform {platform.value}, "

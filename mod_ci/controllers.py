@@ -2237,16 +2237,18 @@ def start_ci():
                 test = Test.query.filter(and_(Test.commit == release_commit,
                                          Test.platform == TestPlatform.linux)).first()
                 if test is not None:
-                    test_result_file = g.db.query(TestResultFile).filter(
-                        TestResultFile.test_id == test.id).subquery()
-                    test_result = g.db.query(TestResult).filter(
-                        TestResult.test_id == test.id).subquery()
-                    g.db.query(RegressionTestOutput.correct).filter(
-                        and_(RegressionTestOutput.regression_id == test_result_file.c.regression_test_id,
-                             test_result_file.c.got is not None)).values(test_result_file.c.got)
-                    g.db.query(RegressionTest.expected_rc).filter(
-                        RegressionTest.id == test_result.c.regression_test_id
-                    ).values(test_result.c.expected_rc)
+                    result_files = TestResultFile.query.filter(
+                        and_(TestResultFile.test_id == test.id,
+                             TestResultFile.got.isnot(None))).all()
+                    for rf in result_files:
+                        g.db.query(RegressionTestOutput).filter(
+                            RegressionTestOutput.id == rf.regression_test_output_id
+                        ).update({RegressionTestOutput.correct: rf.got}, synchronize_session=False)
+                    results = TestResult.query.filter(TestResult.test_id == test.id).all()
+                    for res in results:
+                        g.db.query(RegressionTest).filter(
+                            RegressionTest.id == res.regression_test_id
+                        ).update({RegressionTest.expected_rc: res.expected_rc}, synchronize_session=False)
                     if safe_db_commit(g.db, "updating baseline regression results"):
                         g.log.info("Successfully updated baseline tests for release!")
                     else:

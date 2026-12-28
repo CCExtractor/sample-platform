@@ -3182,11 +3182,25 @@ class TestControllers(BaseTestCase):
         mock_tag_ref.object.sha = commit_hash
         mock_repo.return_value.get_git_ref.return_value = mock_tag_ref
 
-        # Create a test entry for this commit
-        from mod_test.models import Fork
+        # Create a test entry with result files for this commit
+        from mod_test.models import Fork, TestResult
         fork = Fork.query.first()
+        rt = RegressionTest.query.first()
+        output_updated = RegressionTestOutput(rt.id, 'old_hash_1', '.srt', '_1')
+        output_unchanged = RegressionTestOutput(rt.id, 'keep_hash_2', '.srt', '_2')
+        g.db.add_all([output_updated, output_unchanged])
+        g.db.flush()
+
+        rt.expected_rc = 99
         test = Test(TestPlatform.linux, TestType.commit, fork.id, "master", commit_hash, 0)
         g.db.add(test)
+        g.db.flush()
+
+        g.db.add_all([
+            TestResultFile(test.id, rt.id, output_updated.id, 'old_hash_1', 'new_hash_1'),
+            TestResultFile(test.id, rt.id, output_unchanged.id, 'keep_hash_2', None),
+            TestResult(test.id, rt.id, 100, 0, 0),
+        ])
         g.db.commit()
 
         with self.app.test_client() as c:
@@ -3206,6 +3220,14 @@ class TestControllers(BaseTestCase):
             release = CCExtractorVersion.query.filter_by(version='2.6').first()
             self.assertIsNotNone(release)
             self.assertEqual(release.commit, commit_hash)
+
+            g.db.expire_all()
+            refreshed_updated = RegressionTestOutput.query.filter_by(id=output_updated.id).first()
+            refreshed_unchanged = RegressionTestOutput.query.filter_by(id=output_unchanged.id).first()
+            refreshed_rt = RegressionTest.query.filter_by(id=rt.id).first()
+            self.assertEqual(refreshed_updated.correct, 'new_hash_1')
+            self.assertEqual(refreshed_unchanged.correct, 'keep_hash_2')
+            self.assertEqual(refreshed_rt.expected_rc, 0)
 
     @mock.patch('github.Github.get_repo')
     @mock.patch('requests.get', side_effect=mock_api_request_github)

@@ -6,7 +6,7 @@ from flask import g
 from mod_auth.models import Role
 from mod_home.models import CCExtractorVersion
 from mod_sample.media_info_parser import InvalidMediaInfoError
-from mod_sample.models import Sample, Tag
+from mod_sample.models import ExtraFile, Sample, Tag
 from tests.base import BaseTestCase
 from tests.test_auth.test_controllers import MockUser
 
@@ -244,3 +244,24 @@ class TestControllers(BaseTestCase):
             response = c.post('/sample/add_tag', data=dict(name="test", description="test_description_copy"))
             tag = Tag.query.filter(Tag.name == "test", Tag.description == "test_description_copy").first()
             self.assertIsNone(tag)
+
+    @mock.patch('mod_sample.controllers.os.remove')
+    def test_delete_sample_removes_child_rows_and_files(self, mock_remove):
+        """Check that classic deletion leaves no orphaned rows."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        sample = Sample('spare_sha', 'ts', 'spare')
+        g.db.add(sample)
+        g.db.flush([sample])
+        sample_id = sample.id
+        g.db.add(ExtraFile(sample_id, 'srt', 'companion'))
+        g.db.commit()
+        # A file that is already missing must not break the request.
+        mock_remove.side_effect = FileNotFoundError
+
+        with self.app.test_client() as c:
+            c.post('/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+            response = c.post(f'/sample/delete/{sample_id}', data=dict(submit=True))
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(ExtraFile.query.filter(ExtraFile.original_name == 'companion').count(), 0)
+        self.assertEqual(mock_remove.call_count, 3)

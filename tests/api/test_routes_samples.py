@@ -3,13 +3,16 @@ from unittest import mock
 
 from flask import g
 from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from mod_api.middleware.rate_limit import _rate_limit_store
+from mod_home.models import CCExtractorVersion
 from mod_regression.models import (Category, InputType, OutputType,
                                    RegressionTest, RegressionTestOutput)
 from mod_sample.models import ExtraFile, Sample, Tag
 from mod_test.models import (Test, TestPlatform, TestResult, TestResultFile,
                              TestType)
+from mod_upload.models import Platform, Upload
 from tests.api.base import ApiTestCase
 
 
@@ -647,6 +650,50 @@ class TestRoutesSamples(ApiTestCase):
         self.assertTrue(any('TestFiles/extra/' in p for p in paths))
         self.assertTrue(any(p.endswith('.xml') for p in paths))
         self.assertTrue(all(row_gone))
+
+    @mock.patch('mod_api.routes.samples._remove_local')
+    def test_delete_sample_removes_child_rows(self, _remove):
+        spare = Sample('spare3_sha', 'txt', 'spare3')
+        g.db.add(spare)
+        g.db.flush([spare])
+        spare_id = spare.id
+        version = CCExtractorVersion.query.first()
+        g.db.add(ExtraFile(spare_id, 'srt', 'companion'))
+        g.db.add(Upload(self.admin.id, spare_id, version.id, Platform.linux))
+        g.db.commit()
+
+        res = self.client.delete(
+            f'/api/v1/samples/{spare_id}', headers=self._admin('del5'))
+
+        self.assertEqual(res.status_code, 200)
+        # Query by name rather than sample_id, so an orphan cannot slip by.
+        self.assertEqual(ExtraFile.query.filter(
+            ExtraFile.original_name == 'companion').count(), 0)
+        self.assertEqual(Upload.query.filter(
+            (Upload.sample_id == spare_id) | (Upload.sample_id.is_(None))).count(), 0)
+
+    @mock.patch('mod_api.routes.samples._remove_local')
+    def test_delete_extra_file_keeps_the_file_if_commit_fails(self, remove):
+        extra = ExtraFile(self.sample_id, 'srt', 'companion')
+        g.db.add(extra)
+        g.db.commit()
+        extra_id = extra.id
+        headers = self._admin('del6')
+
+        def fail(session):
+            if session.deleted:
+                raise RuntimeError('commit failed')
+
+        event.listen(Session, 'before_commit', fail)
+        try:
+            with self.assertRaises(RuntimeError):
+                self.client.delete(
+                    f'/api/v1/samples/{self.sample_id}/extra-files/{extra_id}',
+                    headers=headers)
+        finally:
+            event.remove(Session, 'before_commit', fail)
+
+        remove.assert_not_called()
 
     def test_delete_sample_requires_admin(self):
         token = self.get_token('samp_user@local.com', 'userpass123', 'del3',

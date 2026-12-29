@@ -718,9 +718,10 @@ def delete_extra_file(sample_id, extra_id):
     if err:
         return err
 
-    _remove_local(f'TestFiles/extra/{extra.filename}')
+    path = f'TestFiles/extra/{extra.filename}'
     g.db.delete(extra)
     g.db.commit()
+    _remove_local(path)
 
     g.log.warning(f'extra file {extra_id} of sample {sample_id} deleted via '
                   f'API by {g.api_user.id}')

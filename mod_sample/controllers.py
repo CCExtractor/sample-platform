@@ -324,6 +324,19 @@ def edit_sample(sample_id):
     raise SampleNotFoundException(f"Sample with id {sample_id} not found")
 
 
+def _remove_file(path: str) -> None:
+    """
+    Delete a file whose row is already gone, logging instead of failing.
+
+    :param path: file to delete
+    :type path: str
+    """
+    try:
+        os.remove(path)
+    except OSError as e:
+        g.log.warning(f'could not delete {path}: {e}')
+
+
 @mod_sample.route('/delete/<sample_id>', methods=['GET', 'POST'])
 @login_required
 @check_access_rights([Role.admin])
@@ -344,15 +357,16 @@ def delete_sample(sample_id):
         # Process or render form
         form = DeleteSampleForm(request.form)
         if form.validate_on_submit():
-            # Delete all files (sample, media info & additional files
+            # Collect the paths (sample, media info & additional files) first,
+            # and remove them only once the rows are gone.
             basedir = os.path.join(config.get('SAMPLE_REPOSITORY', ''), 'TestFiles')
-            os.remove(os.path.join(basedir, 'media', sample.sha + '.xml'))
-            for extra in sample.extra_files:
-                os.remove(os.path.join(basedir, 'extra', extra.filename))
-
-            os.remove(os.path.join(basedir, sample.filename))
+            paths = [os.path.join(basedir, 'media', sample.sha + '.xml')]
+            paths += [os.path.join(basedir, 'extra', extra.filename) for extra in sample.extra_files]
+            paths.append(os.path.join(basedir, sample.filename))
             g.db.delete(sample)
             g.db.commit()
+            for path in paths:
+                _remove_file(path)
             g.log.warning(f"sample with id: {sample_id} deleted")
             return redirect(url_for('.index'))
 
@@ -387,9 +401,10 @@ def delete_sample_additional(sample_id, additional_id):
             form = DeleteAdditionalSampleForm(request.form)
             if form.validate_on_submit():
                 basedir = os.path.join(config.get('SAMPLE_REPOSITORY', ''), 'TestFiles')
-                os.remove(os.path.join(basedir, 'extra', extra.filename))
+                path = os.path.join(basedir, 'extra', extra.filename)
                 g.db.delete(extra)
                 g.db.commit()
+                _remove_file(path)
                 g.log.warning(f"additional with id: {additional_id} for sample with id: {sample_id} deleted")
                 return redirect(url_for('.sample_by_id', sample_id=sample.id))
 

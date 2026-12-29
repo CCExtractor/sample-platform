@@ -153,6 +153,7 @@ class TestRoutesRuns(ApiTestCase):
         from mod_regression.models import RegressionTest
 
         draft_test = self._create_regression_test(active=False)
+        draft_test_id = draft_test.id
         expected_active_ids = {
             test.id for test in RegressionTest.query.filter_by(active=True).all()
         }
@@ -191,7 +192,7 @@ class TestRoutesRuns(ApiTestCase):
             ).all()
         }
         self.assertSetEqual(selected_ids, expected_active_ids)
-        self.assertNotIn(draft_test.id, selected_ids)
+        self.assertNotIn(draft_test_id, selected_ids)
 
     def test_get_run(self):
         token = self.get_token('runs_user@local.com',
@@ -317,6 +318,7 @@ class TestRoutesRuns(ApiTestCase):
         from mod_customized.models import CustomizedTest
 
         draft_test = self._create_regression_test(active=False)
+        draft_test_id = draft_test.id
         tester = User(
             'runs_tester', Role.tester, 'runs_tester@local.com',
             User.generate_hash('rolepass123'))
@@ -338,7 +340,7 @@ class TestRoutesRuns(ApiTestCase):
                 'commit_sha': commit_sha,
                 'platform': 'windows',
                 'repository': 'testowner/testrepo',
-                'regression_test_ids': [draft_test.id],
+                'regression_test_ids': [draft_test_id],
             }
             res = self.client.post(
                 '/api/v1/runs',
@@ -349,7 +351,7 @@ class TestRoutesRuns(ApiTestCase):
             self.assertIn('run_id', res.json)
             self.assertIsNotNone(CustomizedTest.query.filter_by(
                 test_id=res.json['run_id'],
-                regression_id=draft_test.id,
+                regression_id=draft_test_id,
             ).first())
 
     @patch('run.config')
@@ -421,6 +423,7 @@ class TestRoutesRuns(ApiTestCase):
         reg_test.active = False
         g.db.add(reg_test)
         g.db.commit()
+        reg_test_id = reg_test.id
 
         self.user.github_login = 'userfork'
         g.db.add(self.user)
@@ -431,7 +434,7 @@ class TestRoutesRuns(ApiTestCase):
             'commit_sha': 'b' * 40,
             'platform': 'windows',
             'repository': 'userfork/testrepo',
-            'regression_test_ids': [reg_test.id]
+            'regression_test_ids': [reg_test_id]
         }
         res = self.client.post(
             '/api/v1/runs',
@@ -441,7 +444,7 @@ class TestRoutesRuns(ApiTestCase):
                 'Authorization': f'Bearer {token}'})
         self.assertEqual(res.status_code, 422)
         self.assertIn('inactive', res.json['message'])
-        self.assertEqual(res.json['details'], {'inactive_ids': [reg_test.id]})
+        self.assertEqual(res.json['details'], {'inactive_ids': [reg_test_id]})
 
     def test_create_run_fork_owner_can_trigger(self):
         # Verify that a user who owns a fork can trigger a run on it

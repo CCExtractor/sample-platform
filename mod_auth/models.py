@@ -5,10 +5,11 @@ List of models corresponding to mysql tables: ['User' => 'user']
 """
 
 import string
+from datetime import datetime, timezone
 from typing import Any, Dict, Tuple, Type
 
 from passlib.apps import custom_app_context as pwd_context
-from sqlalchemy import Column, Integer, String, Text
+from sqlalchemy import Column, DateTime, Integer, String, Text
 
 import database
 from database import Base, DeclEnum
@@ -37,6 +38,9 @@ class User(Base):
     github_login = Column(String(255), nullable=True)
     password = Column(String(255), unique=False, nullable=False)
     role = Column(Role.db_type())
+    # Set when the account is deactivated. Browser sessions for a user with
+    # this set are ended in before_app_request.
+    deactivated_at = Column(DateTime(timezone=True), nullable=True)
 
     def __init__(self, name, role=Role.user, email=None, password='', github_token=None, github_login=None) -> None:
         """
@@ -69,6 +73,15 @@ class User(Base):
         :rtype str(name): str
         """
         return f'<User {self.name}>'
+    
+    @property
+    def is_deactivated(self) -> bool:
+        """Return True if this account has been deactivated."""
+        return self.deactivated_at is not None
+
+    def mark_deactivated(self) -> None:
+        """Record that this account was deactivated, now."""
+        self.deactivated_at = datetime.now(timezone.utc)
 
     @staticmethod
     def generate_hash(password: str) -> str:

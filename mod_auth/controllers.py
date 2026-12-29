@@ -29,6 +29,10 @@ def before_app_request() -> None:
     """Run before the request to app is made."""
     user_id = session.get('user_id', 0)
     g.user = User.query.filter(User.id == user_id).first()
+    if g.user is not None and g.user.is_deactivated is True:
+        # The account was deactivated after this session was created.
+        session.pop('user_id', None)
+        g.user = None
     g.menu_entries['auth'] = {
         'title': 'Log in' if g.user is None else 'Log out',
         'icon': 'sign-in' if g.user is None else 'sign-out',
@@ -668,14 +672,21 @@ def deactivate(uid):
                 usr.name = f"Anonymous {usr.id}"
                 usr.email = f"unknown{usr.id}@ccextractor.org"
                 usr.password = User.create_random_password(16)
+                usr.mark_deactivated()
+                # Imported here to avoid a circular import: mod_api depends on mod_auth.
+                from mod_api.models.api_token import ApiToken
+                for token in ApiToken.query.filter(ApiToken.user_id == usr.id).all():
+                    if not token.is_revoked:
+                        token.revoke()
                 g.db.commit()
-                if g.user.role == Role.admin:
-                    return redirect(url_for('.users'))
-                else:
+                g.log.debug(f'account deactivate for user id: {uid}')
+                if g.user.id == usr.id:
+                    # Covers an admin deactivating their own account too.
                     session.pop('user_id', None)
-                    g.log.debug(f'account deactivate for user id: {uid}')
                     flash('Account deactivated.', 'success')
                     return redirect(url_for('.login'))
+                return redirect(url_for('.users'))
+                    
             return {
                 'form': form,
                 'view_user': usr

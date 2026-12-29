@@ -2741,16 +2741,27 @@ def upload_log_type_request(log, test_id, repo_folder, test, request) -> bool:
     # File upload, process
     if 'file' in request.files:
         uploaded_file = request.files['file']
-        filename = secure_filename(uploaded_file.filename)
+        filename = secure_filename(uploaded_file.filename or '')
         if filename == '':
             return False
 
-        temp_path = os.path.join(repo_folder, 'TempFiles', filename)
-        # Save to temporary location
-        uploaded_file.save(temp_path)
-        final_path = os.path.join(repo_folder, 'LogFiles', f"{test.id}.txt")
-
-        os.rename(temp_path, final_path)
+        temp_dir = os.path.join(repo_folder, 'TempFiles')
+        os.makedirs(temp_dir, exist_ok=True)
+        _, file_extension = os.path.splitext(filename)
+        # CI VMs always upload log.html, so sharing TempFiles/<filename> across
+        # concurrent runs lets one upload overwrite or move another's temp file.
+        temp_fd, temp_path = tempfile.mkstemp(dir=temp_dir, suffix=file_extension)
+        try:
+            os.close(temp_fd)
+            # Save to temporary location
+            uploaded_file.save(temp_path)
+            logs_dir = os.path.join(repo_folder, 'LogFiles')
+            os.makedirs(logs_dir, exist_ok=True)
+            final_path = os.path.join(logs_dir, f"{test.id}.txt")
+            os.replace(temp_path, final_path)
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
         log.debug("Stored log file")
         _record_built_commit_from_log(log, test, final_path)
         return True

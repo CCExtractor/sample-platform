@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -6,6 +6,7 @@ import {
   deriveCategories,
   healthOf,
   useRegressionTests,
+  useRunProgress,
   useRuns,
   useSamples,
 } from "@/lib/api";
@@ -328,5 +329,160 @@ describe("healthOf / deriveCategories", () => {
     ];
     expect(categoryHealth("General", tests)).toEqual({ total: 2, failing: 1 });
     expect(deriveCategories(tests).map((c) => c.name)).toEqual(["General", "Options"]);
+  });
+});
+
+describe("useRunProgress", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function makeProgressEvents(count: number, terminalStatus?: "completed" | "canceled") {
+    return Array.from({ length: count }, (_, i) => ({
+      status:
+        terminalStatus && i === count - 1
+          ? terminalStatus
+          : i === 0
+            ? "preparation"
+            : "testing",
+      message: `event-${i}`,
+      timestamp: `2026-10-01T00:00:${String(i % 60).padStart(2, "0")}Z`,
+    }));
+  }
+
+  function stubPaginatedProgress(
+    events: ReturnType<typeof makeProgressEvents>,
+    pageSize = 50,
+  ) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      const reqLimit = Number(url.searchParams.get("limit") ?? pageSize);
+      const effectiveLimit = Math.min(reqLimit, pageSize);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const slice = events.slice(offset, offset + effectiveLimit);
+      const next_offset = offset + slice.length < events.length ? offset + slice.length : null;
+      return jsonResponse(200, {
+        data: slice,
+        pagination: { limit: effectiveLimit, offset, total: events.length, next_offset },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("follows pagination.next_offset and stops polling when completed is on a later page", async () => {
+    vi.useFakeTimers();
+    const events = makeProgressEvents(51, "completed");
+    const fetchMock = stubPaginatedProgress(events, 50);
+
+    const { wrapper } = createWrapper();
+    const { result, unmount } = renderHook(() => useRunProgress(42), { wrapper });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.data).toHaveLength(51);
+    expect(result.current.data?.map((e) => e.message)).toEqual(events.map((e) => e.message));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/runs/42/progress?limit=100&offset=0");
+    expect(String(fetchMock.mock.calls[1][0])).toContain("/runs/42/progress?limit=100&offset=50");
+
+    // Advancing past multiple 15s polling intervals should trigger no further requests.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it("detects canceled terminal events beyond 500 events and stops polling", async () => {
+    vi.useFakeTimers();
+    const events = makeProgressEvents(550, "canceled");
+    const fetchMock = stubPaginatedProgress(events, 100);
+
+    const { wrapper } = createWrapper();
+    const { result, unmount } = renderHook(() => useRunProgress(77), { wrapper });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.data).toHaveLength(550);
+    expect(result.current.data?.at(-1)?.status).toBe("canceled");
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    unmount();
+  });
+
+  it("keeps polling every 15s when no terminal event is present", async () => {
+    vi.useFakeTimers();
+    const events = makeProgressEvents(3);
+    const fetchMock = stubPaginatedProgress(events, 50);
+
+    const { wrapper } = createWrapper();
+    const { result, unmount } = renderHook(() => useRunProgress(99), { wrapper });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data).toHaveLength(3);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it("handles empty progress lists and keeps polling", async () => {
+    vi.useFakeTimers();
+    const fetchMock = stubPaginatedProgress([], 50);
+
+    const { wrapper } = createWrapper();
+    const { result, unmount } = renderHook(() => useRunProgress(11), { wrapper });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it("does not fetch when runId is null", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { wrapper } = createWrapper();
+    const { result, unmount } = renderHook(() => useRunProgress(null), { wrapper });
+
+    expect(result.current.fetchStatus).toBe("idle");
+    expect(fetchMock).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it("surfaces API errors rather than swallowing them", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(500, { message: "boom" })),
+    );
+
+    const { wrapper } = createWrapper();
+    const { result, unmount } = renderHook(() => useRunProgress(12), { wrapper });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect((result.current.error as Error).message).toContain("internal error");
+    unmount();
   });
 });

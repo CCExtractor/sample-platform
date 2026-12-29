@@ -413,10 +413,8 @@ export function useRunProgress(runId: number | null) {
       const done = data?.some((e) => e.status === "completed" || e.status === "canceled");
       return done ? false : 15_000; // poll live runs, stop once finished
     },
-    queryFn: async () => {
-      const res = await apiGet<Envelope<ProgressEvent>>(`/runs/${runId}/progress`);
-      return res.data;
-    },
+    // Bound well above default 500 so long runs still reach their terminal event.
+    queryFn: () => fetchAll<ProgressEvent>(`/runs/${runId}/progress`, 5_000),
   });
 }
 

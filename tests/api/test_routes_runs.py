@@ -33,12 +33,8 @@ class TestRoutesRuns(ApiTestCase):
 
     def _create_regression_test(self, *, active):
         """Create a regression test with the requested activation state."""
-        from mod_regression.models import (
-            Category,
-            InputType,
-            OutputType,
-            RegressionTest,
-        )
+        from mod_regression.models import (Category, InputType, OutputType,
+                                           RegressionTest)
 
         category = Category('draft-verification', 'Draft verification tests')
         g.db.add(category)

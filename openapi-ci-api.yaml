@@ -669,6 +669,42 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /runs/{run_id}/platform-comparison:
+    get:
+      tags: [Runs]
+      summary: Compare a run with the other platform's run of the same commit
+      operationId: getPlatformComparison
+      description: >
+        Lists the regression tests that behave differently on Linux and Windows.
+        The other run is the newest one for the same commit, fork and pull request
+        that was not canceled. If either run has not completed, or there is no other
+        run, `unavailable_reason` says so and `counts` is null.
+        This does not change CI pass/fail.
+      security:
+        - bearerAuth: []
+      x-required-scope: results:read
+      parameters:
+        - $ref: "#/components/parameters/RunId"
+      responses:
+        "200":
+          description: Platform comparison
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlatformComparison"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        default:
+          $ref: "#/components/responses/Error"
+
   /runs/{run_id}/progress:
     get:
       tags: [Runs]
@@ -4409,6 +4445,85 @@ components:
           type: integer
           minimum: 0
           nullable: true
+
+    PlatformComparison:
+      type: object
+      required: [run_id, platform, other_run_id, other_platform, unavailable_reason, counts, tests]
+      properties:
+        run_id:
+          type: integer
+          minimum: 1
+        platform:
+          type: string
+          enum: [linux, windows]
+        other_run_id:
+          type: integer
+          minimum: 1
+          nullable: true
+        other_platform:
+          type: string
+          enum: [linux, windows, null]
+          nullable: true
+        unavailable_reason:
+          type: string
+          enum: [no_other_run, this_run_not_completed, other_run_not_completed, null]
+          nullable: true
+          description: Why the runs could not be compared. Null when they were.
+        counts:
+          type: object
+          nullable: true
+          description: >
+            Number of tests per verdict, over the tests reported by at least one run.
+          required: [only_this_run_fails, only_other_run_fails, both_fail_differently, both_pass_differently, not_compared, identical]
+          properties:
+            only_this_run_fails:
+              type: integer
+              minimum: 0
+            only_other_run_fails:
+              type: integer
+              minimum: 0
+            both_fail_differently:
+              type: integer
+              minimum: 0
+            both_pass_differently:
+              type: integer
+              minimum: 0
+            not_compared:
+              type: integer
+              minimum: 0
+            identical:
+              type: integer
+              minimum: 0
+        tests:
+          type: array
+          description: Every test whose verdict is not `identical`.
+          items:
+            $ref: "#/components/schemas/PlatformDifference"
+
+    PlatformDifference:
+      type: object
+      required: [regression_test_id, sample_id, command, verdict, status, other_status]
+      properties:
+        regression_test_id:
+          type: integer
+          minimum: 1
+        sample_id:
+          type: integer
+          minimum: 1
+        command:
+          type: string
+        verdict:
+          type: string
+          enum: [only_this_run_fails, only_other_run_fails, both_fail_differently, both_pass_differently, not_compared]
+          description: >
+            `both_pass_differently` means both outputs are accepted variants but not
+            the same file. `not_compared` means only one run reported the test.
+        status:
+          type: string
+          enum: [pass, fail, missing_output, not_started]
+        other_status:
+          type: string
+          enum: [pass, fail, missing_output, not_started]
 
     ProgressEvent:
       type: object

@@ -5,6 +5,7 @@ GET    /runs                   List runs (filtered, paginated, sorted)
 POST   /runs                   Trigger a new run
 GET    /runs/{id}              Single run details
 GET    /runs/{id}/summary      Pass/fail/skip counts
+GET    /runs/{id}/platform-comparison  Differences from the other platform's run
 GET    /runs/{id}/progress     Progress event timeline
 GET    /runs/{id}/config       Run configuration and test matrix
 POST   /runs/{id}/cancel       Cancel a queued or running test
@@ -25,9 +26,11 @@ from mod_api.middleware.validation import (validate_body, validate_date_range,
                                            validate_offset_pagination,
                                            validate_path_id, validate_sort)
 from mod_api.models.api_token import Scope
-from mod_api.schemas.runs import (ProgressEventSchema, RunCreateRequestSchema,
+from mod_api.schemas.runs import (PlatformComparisonSchema,
+                                  ProgressEventSchema, RunCreateRequestSchema,
                                   RunSchema, RunSummarySchema)
 from mod_api.services.error_service import derive_errors_for_run
+from mod_api.services.platform_comparison import compare_platforms
 from mod_api.services.status import (batch_get_run_data, derive_run_status,
                                      derive_sample_status,
                                      expected_regression_ids)
@@ -550,6 +553,21 @@ def get_run_summary(run_id):
         'error_count': error_count,
         'duration_ms': total_runtime if total_runtime > 0 else None,
     }, schema=RunSummarySchema())
+
+
+@mod_api.route('/runs/<run_id>/platform-comparison', methods=['GET'])
+@require_scope(Scope.RESULTS_READ)
+@validate_path_id('run_id')
+def get_platform_comparison(run_id):
+    """List the tests that behave differently on the other platform for the same commit."""
+    test = Test.query.filter(Test.id == run_id).first()
+    if test is None:
+        return make_error_response(
+            'not_found',
+            f'Run {run_id} not found.',
+            http_status=404)
+
+    return single_response(compare_platforms(test), schema=PlatformComparisonSchema())
 
 
 @mod_api.route('/runs/<run_id>/progress', methods=['GET'])

@@ -579,7 +579,6 @@ paths:
       security:
         - bearerAuth: []
       x-required-scope: runs:write
-      x-required-roles: [admin, tester, contributor]
       requestBody:
         required: true
         content:

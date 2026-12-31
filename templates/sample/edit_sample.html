@@ -9,6 +9,11 @@
         <div class="column medium-9">
             <h1>Edit sample</h1>
             <p>Editing sample with id {{ sample.id }}</p>
+            {% if sample.upload is none %}
+            <div class="callout warning">
+                This sample has no upload record, so upload metadata cannot be updated here.
+            </div>
+            {% endif %}
             <form method="post" name="editForm" id="editForm"
                 action="{{ url_for('.edit_sample', sample_id=sample.id) }}">
                 {{ form.csrf_token }}

@@ -146,16 +146,17 @@ def test_edit(regression_id):
     form.category_id.choices = [(cat.id, cat.name) for cat in Category.query.all()]
 
     if form.validate_on_submit():
-        # Remove category for test and add again.
-        old_category = Category.query.filter(Category.id == test.categories[0].id).first()
-        old_category.regression_tests.remove(test)
-
+        # The form edits only the first membership. Keep the others intact.
         new_category = Category.query.filter(Category.id == form.category_id.data).first()
-        new_category.regression_tests.append(test)
+        if new_category is None:
+            abort(400)
+        if test.categories and test.categories[0] != new_category:
+            test.categories.pop(0)
+        if new_category not in test.categories:
+            test.categories.insert(0, new_category)
 
         test.sample_id = form.sample_id.data
         test.command = form.command.data
-        test.category_id = form.category_id.data
         test.expected_rc = form.expected_rc.data
         test.input_type = InputType.from_string(form.input_type.data)
         test.output_type = OutputType.from_string(form.output_type.data)
@@ -169,7 +170,7 @@ def test_edit(regression_id):
         # Populate form with current set sample values
         form.sample_id.data = test.sample_id
         form.command.data = test.command
-        form.category_id.data = test.categories[0].id
+        form.category_id.data = test.categories[0].id if test.categories else None
         form.expected_rc.data = test.expected_rc
         form.input_type.data = test.input_type.value
         form.output_type.data = test.output_type.value

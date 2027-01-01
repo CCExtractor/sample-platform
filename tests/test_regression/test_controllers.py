@@ -285,6 +285,32 @@ class TestControllers(BaseTestCase):
             self.assertEqual(response.status_code, 200)
             self.assertIn('Editing regression test with id 2', str(response.data))
 
+    def test_edit_test_without_category(self):
+        """An uncategorized test can be opened and assigned a category."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        test = RegressionTest.query.filter_by(id=2).one()
+        test.categories.clear()
+        g.db.commit()
+        self.client.post('/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+        self.assertEqual(self.client.get('/regression/test/2/edit').status_code, 200)
+        response = self.client.post('/regression/test/2/edit', data=dict(
+            sample_id=1, command='-out=srt', input_type='file', output_type='file', category_id=2, expected_rc=0))
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual([c.id for c in RegressionTest.query.filter_by(id=2).one().categories], [2])
+
+    def test_edit_preserves_other_categories(self):
+        """Changing the first category leaves the other memberships intact."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        test = RegressionTest.query.filter_by(id=2).one()
+        test.categories.append(Category.query.filter_by(id=4).one())
+        g.db.commit()
+        self.client.post('/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+        response = self.client.post('/regression/test/2/edit', data=dict(
+            sample_id=1, command='-out=srt', input_type='file', output_type='file', category_id=2, expected_rc=0))
+        self.assertEqual(response.status_code, 302)
+        updated = RegressionTest.query.filter_by(id=2).one()
+        self.assertEqual({c.id for c in updated.categories}, {2, 4})
+
     def test_edit_test(self):
         """Check it will edit a regression test."""
         self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)

@@ -259,9 +259,11 @@ class TestGitHubFunctions(BaseTestCase):
     @mock.patch('mod_auth.controllers.User')
     @mock.patch('mod_auth.controllers.g')
     @mock.patch('requests.post')
-    def test_github_callback_valid_get(self, mock_post, mock_g, mock_user_model):
+    @mock.patch('requests.Session.get')
+    def test_github_callback_valid_get(self, mock_get, mock_post, mock_g, mock_user_model):
         """Send valid get request to github_callback and receive access_token."""
         mock_post.return_value.json.return_value = {'access_token': 'test'}
+        mock_get.return_value = MockResponse({'login': 'linked-user'}, 200)
 
         with self.app.test_client() as client:
             response = client.get("/account/github_callback", query_string={'code': 'secret'})
@@ -270,6 +272,7 @@ class TestGitHubFunctions(BaseTestCase):
         mock_post.assert_called_once()
         self.assertEqual(2, mock_user_model.query.filter.call_count)
         mock_user_model.query.filter.assert_called_with(mock_user_model.id == mock_g.user.id)
+        self.assertEqual(mock_user_model.query.filter.return_value.first.return_value.github_login, 'linked-user')
         mock_g.db.commit.assert_called_once()
         mock_g.log.error.assert_not_called()
 
@@ -328,7 +331,8 @@ class ManageAccount(BaseTestCase):
             self.assertNotEqual(user, None)
             self.assertIn("Settings saved", str(response.data))
 
-    def test_edit_email(self):
+    @mock.patch('mailer.Mailer.send_simple_message')
+    def test_edit_email(self, send_email):
         """Test editing user's email address."""
         self.create_user_with_role(
             self.user.name, self.user.email, self.user.password, Role.admin)
@@ -343,6 +347,8 @@ class ManageAccount(BaseTestCase):
                 ))
             user = User.query.filter(User.email == new_user_email).first()
             self.assertNotEqual(user, None)
+            send_email.assert_called_once()
+            self.assertEqual(send_email.call_args.args[0]['to'], [self.user.email, new_user_email])
             self.assertIn("Settings saved", str(response.data))
 
     def test_edit_invalid_email(self):

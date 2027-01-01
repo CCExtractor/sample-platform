@@ -2944,15 +2944,18 @@ class TestControllers(BaseTestCase):
             self.assertTrue(response)
             mock_github.assert_not_called()
 
-    def test_blocked_users_empty_token(self):
+    @mock.patch('mod_ci.controllers.Github')
+    def test_blocked_users_empty_token(self, github):
         """Test blocked_users handles empty GitHub token gracefully."""
         self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
 
-        with empty_github_token():
+        # Each request rebuilds g.github from the app configuration.
+        with mock.patch.dict(self.app.config, GITHUB_TOKEN=''):
             with self.app.test_client() as c:
                 c.post("/account/login", data=self.create_login_form_data(self.user.email, self.user.password))
                 c.post("/blocked_users", data=dict(user_id=999, comment="Test user", add=True))
                 self.assertIsNotNone(BlockedUsers.query.filter(BlockedUsers.user_id == 999).first())
+        github.assert_not_called()
 
     @mock.patch('requests.get', side_effect=mock_api_request_github)
     @mock.patch('run.get_github_config')

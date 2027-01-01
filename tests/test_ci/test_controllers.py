@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from importlib import reload
+from io import BytesIO
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -2043,7 +2044,7 @@ class TestControllers(BaseTestCase):
         mock_test_obj.token = "token"
         mock_test.query.filter.return_value.first.return_value = mock_test_obj
         mock_request.form = {'type': 'finish'}
-        mock_finish_type.return_value = "OK"
+        mock_finish_type.return_value = True
 
         expected_ret = "OK"
 
@@ -2387,11 +2388,8 @@ class TestControllers(BaseTestCase):
 
         mock_request = MagicMock()
         mock_log = MagicMock()
-        mock_request.files = {
-            'file': MagicMock(),
-            'test_id': 1,
-            'test_file_id': 1
-        }
+        mock_request.files = {'file': MagicMock()}
+        mock_request.form = {'test_id': 1, 'test_file_id': 1}
         mock_filename.return_value = ''
 
         self.assertFalse(upload_type_request(mock_log, 1, MagicMock(), MagicMock(), mock_request))
@@ -2440,12 +2438,38 @@ class TestControllers(BaseTestCase):
         mock_open.assert_called_once_with(mock.ANY, "rb")
         mock_os.path.splitext.assert_called_once_with(mock.ANY)
         mock_os.replace.assert_called_once_with(mock.ANY, mock.ANY)
-        mock_rto.query.filter.assert_called_once_with(mock_rto.id == 1)
+        mock_rto.query.filter.assert_called_once_with(mock_rto.id == 1, mock_rto.regression_id == 1)
         mock_result_file.assert_called_once_with(mock.ANY, 1, mock.ANY, mock.ANY, mock.ANY)
         mock_g.db.add.assert_called_once_with(mock.ANY)
         mock_g.db.commit.assert_called_once_with()
         mock_hashlib.sha256.assert_called_once_with()
         mock_iter.assert_called_once_with(mock.ANY, b"")
+
+    def test_finish_rejects_unknown_regression(self):
+        """A finish report must identify a regression before saving a result."""
+        run = Test.query.filter_by(id=1).one()
+        url = f'/progress-reporter/{run.id}/{run.token}'
+        for regression_id in ('99999', 'invalid', '', '9223372036854775808'):
+            with self.subTest(regression_id=regression_id):
+                response = self.client.post(url, data={'type': 'finish', 'test_id': regression_id, 'exitCode': 0})
+                self.assertEqual(response.data, b'FAIL')
+
+    @mock.patch('werkzeug.datastructures.FileStorage.save')
+    def test_upload_rejects_invalid_regression_output(self, save):
+        """Unknown outputs and outputs belonging to another regression must not reach storage."""
+        run = Test.query.filter_by(id=1).one()
+        url = f'/progress-reporter/{run.id}/{run.token}'
+        before = TestResultFile.query.count()
+        # Output 2 belongs to regression 2.
+        for output_id in ('2', '99999', 'invalid', '', '9223372036854775808'):
+            with self.subTest(output_id=output_id):
+                response = self.client.post(url, data={
+                    'type': 'upload', 'test_id': '1', 'test_file_id': output_id,
+                    'file': (BytesIO(b'output'), 'output.srt')
+                })
+                self.assertEqual(response.data, b'EMPTY')
+                save.assert_not_called()
+                self.assertEqual(TestResultFile.query.count(), before)
 
     @mock.patch('mod_ci.controllers.TestResultFile')
     @mock.patch('mod_ci.controllers.RegressionTestOutput')
@@ -2527,8 +2551,9 @@ class TestControllers(BaseTestCase):
         # Configure mock regression test to avoid AsyncMock in Python 3.13+
         create_mock_regression_test(mock_rt)
 
-        finish_type_request(mock_log, 1, MagicMock(), mock_request)
+        result = finish_type_request(mock_log, 1, MagicMock(), mock_request)
 
+        self.assertTrue(result)
         mock_log.debug.assert_called_once()
         mock_rt.query.filter.assert_called_once_with(mock_rt.id == 1)
         mock_result.assert_called_once_with(mock.ANY, mock.ANY, 1, 0, mock.ANY)
@@ -2559,8 +2584,9 @@ class TestControllers(BaseTestCase):
         create_mock_db_query(mock_g)
         mock_g.db.commit.side_effect = IntegrityError("test error", "test")
 
-        finish_type_request(mock_log, 1, MagicMock(), mock_request)
+        result = finish_type_request(mock_log, 1, MagicMock(), mock_request)
 
+        self.assertFalse(result)
         mock_log.debug.assert_called_once()
         mock_rt.query.filter.assert_called_once_with(mock_rt.id == 1)
         mock_result.assert_called_once_with(mock.ANY, mock.ANY, 1, 0, mock.ANY)

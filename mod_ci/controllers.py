@@ -2478,7 +2478,8 @@ def progress_reporter(test_id, token):
 
             elif request.form['type'] == 'finish':
                 log.info(f'[PROGRESS_REPORTER][Test: {test_id}] Test finished')
-                finish_type_request(log, test_id, test, request)
+                if not finish_type_request(log, test_id, test, request):
+                    return "FAIL"
             else:
                 return "FAIL"
 
@@ -2758,6 +2759,15 @@ def upload_log_type_request(log, test_id, repo_folder, test, request) -> bool:
     return False
 
 
+def _report_id(value: Any) -> Optional[int]:
+    """Read a positive database ID without passing oversized integers to the driver."""
+    try:
+        identifier = int(value)
+    except (TypeError, ValueError):
+        return None
+    return identifier if 1 <= identifier <= 2147483647 else None
+
+
 def upload_type_request(log, test_id, repo_folder, test, request) -> bool:
     """
     Handle upload request type for progress reporter.
@@ -2773,14 +2783,23 @@ def upload_type_request(log, test_id, repo_folder, test, request) -> bool:
     :param request: Request parameters
     :type request: Request
     """
-    log.debug(f'Upload for {test_id}/{request.form["test_id"]}/{request.form["test_file_id"]}'
-              )
+    regression_id = _report_id(request.form.get('test_id'))
+    output_id = _report_id(request.form.get('test_file_id'))
+    if regression_id is None or output_id is None:
+        return False
+    log.debug(f'Upload for {test_id}/{regression_id}/{output_id}')
     # File upload, process
     if 'file' in request.files:
         uploaded_file = request.files['file']
         filename = secure_filename(uploaded_file.filename)
         if filename == '':
             log.warning('empty filename provided for uploading')
+            return False
+        rto = RegressionTestOutput.query.filter(
+            RegressionTestOutput.id == output_id,
+            RegressionTestOutput.regression_id == regression_id).first()
+        if rto is None:
+            log.warning(f"Unknown regression output {output_id} for run {test_id}")
             return False
         temp_dir = os.path.join(repo_folder, 'TempFiles')
         os.makedirs(temp_dir, exist_ok=True)
@@ -2814,9 +2833,7 @@ def upload_type_request(log, test_id, repo_folder, test, request) -> bool:
             # No-op once the replace succeeded; on any failure it stops the temp file leaking.
             if os.path.exists(temp_path):
                 os.remove(temp_path)
-        rto = RegressionTestOutput.query.filter(
-            RegressionTestOutput.id == request.form['test_file_id']).first()
-        result_file = TestResultFile(test.id, request.form['test_id'], rto.id, rto.correct, file_hash)
+        result_file = TestResultFile(test.id, regression_id, rto.id, rto.correct, file_hash)
         g.db.add(result_file)
         if not safe_db_commit(g.db, f"saving test result file for test {test_id}"):
             return False
@@ -2897,7 +2914,7 @@ def upload_artifact_type_request(log, test_id, repo_folder, test, request) -> bo
     return True
 
 
-def finish_type_request(log, test_id, test, request):
+def finish_type_request(log, test_id, test, request) -> bool:
     """
     Handle finish request type for progress reporter.
 
@@ -2910,8 +2927,15 @@ def finish_type_request(log, test_id, test, request):
     :param request: Request parameters
     :type request: Request
     """
-    log.debug(f"Finish for {test_id}/{request.form['test_id']}")
-    regression_test = RegressionTest.query.filter(RegressionTest.id == request.form['test_id']).first()
+    regression_id = _report_id(request.form.get('test_id'))
+    if regression_id is None or 'exitCode' not in request.form:
+        return False
+    log.debug(f"Finish for {test_id}/{regression_id}")
+    regression_test = RegressionTest.query.filter(RegressionTest.id == regression_id).first()
+
+    if regression_test is None:
+        log.warning(f"Unknown regression test {regression_id} for run {test_id}")
+        return False
 
     raw_runtime = request.form.get('runTime', 0)
     try:
@@ -2931,6 +2955,8 @@ def finish_type_request(log, test_id, test, request):
     g.db.add(result)
     if not safe_db_commit(g.db, f"saving test result for test {test_id}"):
         log.error(f"Could not save the results for test {test_id}")
+        return False
+    return True
 
 
 def set_avg_time(platform, process_type: str, time_taken: int) -> None:

@@ -274,11 +274,7 @@ def link_queued_sample(queued_id, validated_data=None):
     """
     Attach a queued upload to an existing sample as an extra file.
 
-    Used for the material that belongs with a sample without being one, such
-    as a subtitle track to compare against. The classic page offered this
-    but never carried it out: its confirm step checks permissions and then
-    redirects without touching anything, so this is the behaviour it
-    described rather than the behaviour it had.
+    Non-admins must have uploaded the target sample as well as the queued file.
 
     As with finalize, the file moves only after the row is committed, since
     the stored name is derived from the id the row is given.
@@ -288,7 +284,10 @@ def link_queued_sample(queued_id, validated_data=None):
         return err
 
     sample_id = validated_data['sample_id']
-    sample = Sample.query.filter(Sample.id == sample_id).first()
+    targets = Sample.query.filter(Sample.id == sample_id)
+    if g.api_user.role != Role.admin:
+        targets = targets.join(Upload, Upload.sample_id == Sample.id).filter(Upload.user_id == g.api_user.id)
+    sample = targets.first()
     if sample is None:
         return make_error_response(
             'not_found', f'Sample {sample_id} not found.', http_status=404)

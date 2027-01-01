@@ -215,6 +215,33 @@ class TestRoutesUploads(ApiTestCase):
 
     @mock.patch('mod_api.routes.uploads.os.path.isfile', return_value=True)
     @mock.patch('mod_api.routes.uploads.os.rename')
+    def test_link_requires_target_ownership(self, rename, _isfile):
+        """A queued file can only be attached to a sample the caller uploaded."""
+        owner_id = self.bystander.id
+        queued_id = self._queue_row(owner_id)
+        headers = self._bystander('link')
+        path = f'/api/v1/queued-samples/{queued_id}/link'
+        legacy = Sample('legacy_sha', 'ts', 'legacy')
+        g.db.add(legacy)
+        g.db.commit()
+
+        # Sample 1 belongs to another uploader. The legacy sample has no uploader.
+        for sample_id in (1, legacy.id):
+            response = self.client.post(path, json={'sample_id': sample_id}, headers=headers)
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(ExtraFile.query.filter_by(sample_id=sample_id).count(), 0)
+            self.assertIsNotNone(QueuedSample.query.filter_by(id=queued_id).first())
+        rename.assert_not_called()
+
+        target = Sample.query.filter_by(id=1).one()
+        target.upload.user_id = owner_id
+        g.db.commit()
+        response = self.client.post(path, json={'sample_id': 1}, headers=headers)
+        self.assertEqual(response.status_code, 201)
+        rename.assert_called_once()
+
+    @mock.patch('mod_api.routes.uploads.os.path.isfile', return_value=True)
+    @mock.patch('mod_api.routes.uploads.os.rename')
     def test_link_attaches_the_upload_to_a_sample(self, rename, _isfile):
         queued_id = self._queue_row(self.admin_id)
         target = Sample('target_sha', 'ts', 'target')

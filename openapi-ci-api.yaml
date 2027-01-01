@@ -2486,11 +2486,10 @@ paths:
       summary: Attach a queued upload to an existing sample
       operationId: linkQueuedSample
       description: >
-        For material that belongs with a sample without being one, such as a
-        subtitle track to compare against. The classic page offered this but
-        never carried it out: its confirm step checks permissions and then
-        redirects without touching anything, so this is the behaviour it
-        described rather than the behaviour it had.
+        Attach material such as a subtitle track. The caller must own both
+        the queued upload and the target sample unless they are an admin.
+        Any matching upload row establishes ownership. Only admins can link
+        to samples without an upload row. Unavailable targets return 404.
       security:
         - bearerAuth: []
       x-required-scope: runs:write

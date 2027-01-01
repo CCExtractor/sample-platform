@@ -1761,9 +1761,46 @@ def save_xml_to_file(xml_node, folder_name, file_name) -> None:
     )
 
 
-def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit=None) -> None:
+def _find_duplicate_test(commit, test_type, platform, pr_nr, rerun_finished=False):
+    """
+    Return the run that makes queuing another one for this commit redundant, if any.
+
+    Canceled runs never count, so a run that was canceled before it produced a
+    result can be replaced.
+
+    :param commit: The commit hash.
+    :type commit: str
+    :param test_type: The type of test
+    :type test_type: TestType
+    :param platform: The platform to look up
+    :type platform: TestPlatform
+    :param pr_nr: Pull Request number (0 for commits).
+    :type pr_nr: int
+    :param rerun_finished: If True, only a queued or running run counts as a duplicate.
+    :type rerun_finished: bool
+    :return: The existing run, or None
+    :rtype: Optional[Test]
+    """
+    existing = Test.query.filter(
+        Test.commit == commit,
+        Test.test_type == test_type,
+        Test.platform == platform,
+        Test.pr_nr == pr_nr,
+    ).all()
+    for test in existing:
+        replaceable = test.finished if rerun_finished else test.failed
+        if not replaceable:
+            return test
+    return None
+
+
+def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit=None,
+                   rerun_finished=False) -> None:
     """
     Add test details entry into Test model for each platform.
+
+    A platform that already has a run for this commit is skipped, so handling the
+    same webhook twice does not queue the commit twice.
 
     :param db: Database connection.
     :type db: sqlalchemy.orm.scoping.scoped_session
@@ -1779,6 +1816,8 @@ def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit
     :type pr_nr: int
     :param built_commit: SHA that CI actually built (PR merge ref), if known.
     :type built_commit: Optional[str]
+    :param rerun_finished: Queue a new run even if an earlier one already completed.
+    :type rerun_finished: bool
     :return: Nothing
     :rtype: None
     """
@@ -1801,12 +1840,18 @@ def add_test_entry(db, commit, test_type, branch="master", pr_nr=0, built_commit
         log.debug('pull request test type detected')
         branch = "pull_request"
 
-    linux_test = Test(TestPlatform.linux, test_type, fork.id, branch, commit, pr_nr,
-                      built_commit=built_commit)
-    db.add(linux_test)
-    windows_test = Test(TestPlatform.windows, test_type, fork.id, branch, commit, pr_nr,
-                        built_commit=built_commit)
-    db.add(windows_test)
+    created = False
+    for platform in (TestPlatform.linux, TestPlatform.windows):
+        duplicate = _find_duplicate_test(commit, test_type, platform, pr_nr, rerun_finished)
+        if duplicate is not None:
+            log.info(f"Skipping {platform.value} test for commit {commit[:7]} (pr {pr_nr}): "
+                     f"test {duplicate.id} already covers it")
+            continue
+        db.add(Test(platform, test_type, fork.id, branch, commit, pr_nr,
+                    built_commit=built_commit))
+        created = True
+    if not created:
+        return
     if not safe_db_commit(db, f"adding test entries for commit {commit[:7]}"):
         log.error(f"Failed to add test entries for commit {commit}")
 
@@ -1858,6 +1903,24 @@ def update_status_on_github(gh_commit: Commit.Commit, state, description, contex
         log.critical(f'Could not post to GitHub! Response: {a.data}')
 
 
+def _find_run_for_build(query):
+    """
+    Return the run that a build result applies to.
+
+    A commit has more than one run once it has been tested again. An unfinished
+    run is preferred, then a canceled one, so that a completed run keeps its
+    result. Each workflow reports separately, so the first report of a failed
+    build may already have canceled the unfinished run.
+
+    :param query: Query for the runs of one commit on one platform.
+    :type query: sqlalchemy.orm.Query
+    :return: The matching run (the oldest one if several are equally suitable), or None
+    :rtype: Optional[Test]
+    """
+    tests = query.order_by(Test.id).all()
+    return min(tests, key=lambda test: (test.finished, not test.failed), default=None)
+
+
 def deschedule_test(gh_commit: Commit.Commit, commit=None, test_type=None, platform=None, branch="master",
                     message="Tests have been cancelled", state=Status.FAILURE, test=None, db=None) -> None:
     """
@@ -1893,12 +1956,12 @@ def deschedule_test(gh_commit: Commit.Commit, commit=None, test_type=None, platf
     if test is None:
         fork_url = f"%/{g.github['repository_owner']}/{g.github['repository']}.git"
         fork = Fork.query.filter(Fork.github.like(fork_url)).first()
-        test = Test.query.filter(and_(Test.platform == platform,
-                                      Test.commit == commit,
-                                      Test.fork_id == fork.id,
-                                      Test.test_type == test_type,
-                                      Test.branch == branch,
-                                      )).first()
+        test = _find_run_for_build(Test.query.filter(and_(Test.platform == platform,
+                                                          Test.commit == commit,
+                                                          Test.fork_id == fork.id,
+                                                          Test.test_type == test_type,
+                                                          Test.branch == branch,
+                                                          )))
 
     if test is not None:
         progress = TestProgress(test.id, TestStatus.canceled, message, datetime.datetime.now())
@@ -1940,13 +2003,13 @@ def queue_test(gh_commit: Commit.Commit, commit, test_type, platform, branch="ma
         log.debug('pull request test type detected')
         branch = "pull_request"
 
-    platform_test = Test.query.filter(and_(Test.platform == platform,
-                                           Test.commit == commit,
-                                           Test.fork_id == fork.id,
-                                           Test.test_type == test_type,
-                                           Test.branch == branch,
-                                           Test.pr_nr == pr_nr
-                                           )).first()
+    platform_test = _find_run_for_build(Test.query.filter(and_(Test.platform == platform,
+                                                               Test.commit == commit,
+                                                               Test.fork_id == fork.id,
+                                                               Test.test_type == test_type,
+                                                               Test.branch == branch,
+                                                               Test.pr_nr == pr_nr
+                                                               )))
 
     if platform_test is None:
         log.error(f"No test record found for commit {commit[:8]}, platform {platform.value}, "
@@ -2120,8 +2183,11 @@ def start_ci():
                     pr = retry_with_backoff(lambda: repository.get_pull(number=pr_nr))
                     if pr.mergeable is not False:
                         built_commit = _merge_commit_from_pr(pr, payload.get('pull_request'))
+                        # Master may have moved while the PR was closed, so a finished
+                        # run must not stop a reopened PR from being tested again
                         add_test_entry(g.db, commit_hash, TestType.pull_request, pr_nr=pr_nr,
-                                       built_commit=built_commit)
+                                       built_commit=built_commit,
+                                       rerun_finished=action == 'reopened')
                 except GithubException as e:
                     g.log.error(f"Failed to get PR {pr_nr} after retries: {e}")
 

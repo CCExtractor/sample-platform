@@ -1745,6 +1745,207 @@ class TestControllers(BaseTestCase):
             self.assertEqual(entry.built_commit, merge)
             self.assertEqual(entry.pr_nr, 42)
 
+    def _deliver_webhook(self, event, data, repository=None):
+        """Send a signed webhook to /start-ci with the GitHub API mocked out."""
+        repository = repository or MagicMock()
+        repository.get_git_ref.return_value.object.sha = data.get('after')
+        with mock.patch('github.Github.get_repo', return_value=repository), \
+                mock.patch('requests.get', side_effect=mock_api_request_github):
+            with self.app.test_client() as c:
+                response = c.post(
+                    '/start-ci', environ_overrides=WSGI_ENVIRONMENT,
+                    data=json.dumps(data), headers=self.generate_header(data, event))
+        self.assertEqual(response.data, b'{"msg": "EOL"}')
+
+    def _deliver_pr_webhook(self, action, commit):
+        """Send a pull_request webhook for PR 77."""
+        self._deliver_webhook('pull_request', {
+            'action': action,
+            'pull_request': {'number': 77, 'head': {'sha': commit}, 'user': {'id': 1}, 'draft': False}})
+
+    @staticmethod
+    def _platforms_queued(commit):
+        """Return the platform of every run stored for a commit, sorted by name."""
+        g.db.expire_all()
+        return sorted(t.platform.value for t in Test.query.filter(Test.commit == commit).all())
+
+    @staticmethod
+    def _add_progress(commit, status, platform=None):
+        """Add a progress entry to the runs of a commit."""
+        for entry in Test.query.filter(Test.commit == commit).all():
+            if platform is None or entry.platform == platform:
+                g.db.add(TestProgress(entry.id, status, 'test'))
+        g.db.commit()
+
+    def test_webhook_push_delivered_twice(self):
+        """A push that is delivered twice queues one run per platform."""
+        commit = 'a11ce000' * 5
+        data = {'after': commit, 'ref': 'refs/heads/master'}
+        self._deliver_webhook('push', data)
+        self._deliver_webhook('push', data)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+
+    def test_webhook_pr_delivered_twice(self):
+        """A PR event is ignored if its commit is queued, running or completed."""
+        commit = 'b22ce000' * 5
+        for action in ('opened', 'synchronize'):
+            self._deliver_pr_webhook(action, commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+        for status in (TestStatus.testing, TestStatus.completed):
+            self._add_progress(commit, status)
+            self._deliver_pr_webhook('synchronize', commit)
+            self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+
+    def test_webhook_pr_replaces_only_canceled_platform(self):
+        """Only the platform whose run was canceled is queued again."""
+        commit = 'c33ce000' * 5
+        self._deliver_pr_webhook('opened', commit)
+        self._add_progress(commit, TestStatus.canceled, TestPlatform.windows)
+        self._deliver_pr_webhook('synchronize', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows', 'windows'])
+
+    def test_webhook_pr_reopened_after_close(self):
+        """Closing cancels the queued runs, and reopening queues new ones once."""
+        commit = 'd44ce000' * 5
+        self._deliver_pr_webhook('opened', commit)
+        self._deliver_pr_webhook('closed', commit)
+        self._deliver_pr_webhook('reopened', commit)
+        self._deliver_pr_webhook('reopened', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'linux', 'windows', 'windows'])
+
+    def test_webhook_pr_reopened_after_completed_run(self):
+        """A reopened PR is tested again, but not while a run is still in progress."""
+        commit = 'e55ce000' * 5
+        self._deliver_pr_webhook('opened', commit)
+        self._add_progress(commit, TestStatus.testing)
+        self._deliver_pr_webhook('reopened', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'windows'])
+        self._add_progress(commit, TestStatus.completed)
+        self._deliver_pr_webhook('reopened', commit)
+        self.assertEqual(self._platforms_queued(commit), ['linux', 'linux', 'windows', 'windows'])
+
+    def _deliver_build_webhook(self, event, commit, conclusions):
+        """
+        Send the workflow_run webhook for finished builds and return the statuses posted to GitHub.
+
+        :param conclusions: Conclusion per workflow; a workflow that is left out did not run.
+        """
+        repository = MagicMock()
+        workflow_ids = {Workflow_builds.LINUX: 1, Workflow_builds.WINDOWS: 2}
+        workflows = []
+        for name, workflow_id in workflow_ids.items():
+            workflow = MagicMock(id=workflow_id)
+            workflow.name = name
+            workflows.append(workflow)
+        repository.get_workflows.return_value = workflows
+        repository.get_workflow_runs.return_value = [
+            MagicMock(workflow_id=workflow_ids[name], head_sha=commit, status='completed', conclusion=conclusion)
+            for name, conclusion in conclusions.items()]
+        pull_request = MagicMock(number=77)
+        pull_request.head.sha = commit
+        pull_request.user.id = 1
+        repository.get_pulls.return_value = [pull_request]
+        data = {'action': 'completed', 'sender': {'login': 'test_owner'},
+                'workflow_run': {'event': event, 'name': Workflow_builds.LINUX,
+                                 'head_sha': commit, 'head_branch': 'test'}}
+        with mock.patch('mod_ci.controllers.verify_artifacts_exist', return_value={'linux': True, 'windows': True}):
+            self._deliver_webhook('workflow_run', data, repository)
+        return [call.kwargs for call in repository.get_commit.return_value.create_status.call_args_list]
+
+    def _reopen_completed_pr(self, commit):
+        """Complete the runs of PR 77 and reopen it, so that each platform has a new run."""
+        self._deliver_pr_webhook('opened', commit)
+        self._add_progress(commit, TestStatus.completed)
+        self._deliver_pr_webhook('reopened', commit)
+
+    @staticmethod
+    def _runs(commit, platform):
+        """Return the runs of a commit on one platform, oldest first."""
+        g.db.expire_all()
+        return Test.query.filter(Test.commit == commit, Test.platform == platform).order_by(Test.id).all()
+
+    def _assert_statuses(self, commit, platform, expected):
+        """Check the progress statuses of each run of a commit, oldest run first."""
+        self.assertEqual([[p.status for p in run.progress] for run in self._runs(commit, platform)], expected)
+
+    def test_build_success_after_reopen_queues_new_run(self):
+        """A successful build queues the new run, limited to active regression tests."""
+        commit = 'f66ce000' * 5
+        RegressionTest.query.filter(RegressionTest.id == 1).one().active = False
+        g.db.commit()
+        self._reopen_completed_pr(commit)
+        statuses = self._deliver_build_webhook('pull_request', commit, {
+            Workflow_builds.LINUX: 'success', Workflow_builds.WINDOWS: 'success'})
+        self.assertEqual([status['description'] for status in statuses], ['Tests queued', 'Tests queued'])
+        for platform, status in zip((TestPlatform.linux, TestPlatform.windows), statuses):
+            old, new = self._runs(commit, platform)
+            self.assertTrue(status['target_url'].endswith(f'/test/{new.id}'))
+            self.assertEqual(new.get_customized_regressiontests(), [2])
+            self.assertEqual(old.customized_tests, [])
+            self._assert_statuses(commit, platform, [[TestStatus.completed], []])
+
+    def test_build_failure_after_reopen_cancels_new_run(self):
+        """A failed build cancels the new run and keeps the result of the old one."""
+        commit = 'a77ce000' * 5
+        self._reopen_completed_pr(commit)
+        self._deliver_build_webhook('pull_request', commit, {
+            Workflow_builds.LINUX: 'failure', Workflow_builds.WINDOWS: 'success'})
+        for platform in (TestPlatform.linux, TestPlatform.windows):
+            self._assert_statuses(commit, platform, [[TestStatus.completed], [TestStatus.canceled]])
+
+    def test_repeated_build_failure_keeps_completed_run(self):
+        """The second failure event, one per workflow, does not cancel the completed run."""
+        commit = 'ab12ce00' * 5
+        self._reopen_completed_pr(commit)
+        for _ in range(2):
+            self._deliver_build_webhook('pull_request', commit, {
+                Workflow_builds.LINUX: 'failure', Workflow_builds.WINDOWS: 'success'})
+        for platform in (TestPlatform.linux, TestPlatform.windows):
+            old, new = self._runs(commit, platform)
+            self.assertEqual([p.status for p in old.progress], [TestStatus.completed])
+            self.assertTrue(new.failed)
+
+    def test_repeated_build_failure_keeps_completed_api_run(self):
+        """A completed run that is newer than the webhook's own run is not canceled either."""
+        commit = 'cd34ce00' * 5
+        self._deliver_webhook('push', {'after': commit, 'ref': 'refs/heads/master'})
+        webhook_run = self._runs(commit, TestPlatform.linux)[0]
+        api_run = Test(TestPlatform.linux, TestType.commit, webhook_run.fork_id, 'master', commit)
+        g.db.add(api_run)
+        g.db.flush()
+        g.db.add(TestProgress(api_run.id, TestStatus.completed, 'test'))
+        g.db.commit()
+        for _ in range(2):
+            self._deliver_build_webhook('push', commit, {
+                Workflow_builds.LINUX: 'success', Workflow_builds.WINDOWS: 'failure'})
+        webhook_run, api_run = self._runs(commit, TestPlatform.linux)
+        self.assertTrue(webhook_run.failed)
+        self.assertEqual([p.status for p in api_run.progress], [TestStatus.completed])
+
+    def test_platform_not_built_after_reopen_cancels_new_run(self):
+        """Only the new run of the platform that was not built is canceled."""
+        commit = 'b88ce000' * 5
+        self._reopen_completed_pr(commit)
+        self._deliver_build_webhook('pull_request', commit, {Workflow_builds.LINUX: 'success'})
+        self._assert_statuses(commit, TestPlatform.linux, [[TestStatus.completed], []])
+        self._assert_statuses(commit, TestPlatform.windows, [[TestStatus.completed], [TestStatus.canceled]])
+
+    def test_build_success_ignores_newer_api_run(self):
+        """A run created through the API keeps its own selection of regression tests."""
+        commit = 'c99ce000' * 5
+        self._deliver_webhook('push', {'after': commit, 'ref': 'refs/heads/master'})
+        webhook_run = self._runs(commit, TestPlatform.linux)[0]
+        api_run = Test(TestPlatform.linux, TestType.commit, webhook_run.fork_id, 'master', commit)
+        g.db.add(api_run)
+        g.db.flush()
+        g.db.add(CustomizedTest(api_run.id, 1))
+        g.db.commit()
+        self._deliver_build_webhook('push', commit, {
+            Workflow_builds.LINUX: 'success', Workflow_builds.WINDOWS: 'success'})
+        webhook_run, api_run = self._runs(commit, TestPlatform.linux)
+        self.assertEqual(webhook_run.get_customized_regressiontests(), [1, 2])
+        self.assertEqual(api_run.get_customized_regressiontests(), [1])
+
     @mock.patch('mod_ci.controllers.delete_instance')
     @mock.patch('mod_ci.controllers.safe_db_commit')
     @mock.patch('mod_ci.controllers.is_instance_testing')

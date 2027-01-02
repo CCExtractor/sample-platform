@@ -315,3 +315,16 @@ class TestControllers(BaseTestCase):
         self.assertEqual(response, mock_serve())
         mock_test.query.filter.assert_called_once()
         mock_os.path.isfile.assert_called_once()
+
+    def test_latest_commit_info_no_commit_hash(self):
+        """Test /test/master/<platform> returns 404 when no commit hash in GeneralData."""
+        from flask import g
+
+        from mod_home.models import GeneralData
+
+        GeneralData.query.delete()
+        g.db.commit()
+
+        response = self.app.test_client().get('/test/master/linux')
+        self.assertEqual(response.status_code, 404)
+        self.assert_template_used('test/test_not_found.html')

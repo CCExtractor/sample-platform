@@ -1,7 +1,6 @@
 """Maintain forms to perform CRUD operations on uploads and related database."""
 
 import mimetypes
-import os
 
 import magic
 from flask_wtf import FlaskForm
@@ -12,6 +11,7 @@ from wtforms.validators import DataRequired, ValidationError
 from mod_home.models import CCExtractorVersion
 from mod_sample.models import ForbiddenExtension, ForbiddenMimeType
 from mod_upload.models import Platform
+from utility import split_upload_name
 
 
 class UploadForm(FlaskForm):
@@ -36,7 +36,9 @@ class UploadForm(FlaskForm):
         :raises ValidationError: when extension not provided and not supported
         """
         # File cannot end with a forbidden extension
-        filename, file_extension = os.path.splitext(field.data.filename)
+        filename, file_extension = split_upload_name(field.data.filename)
+        if not filename:
+            raise ValidationError('Unusable file name')
         if len(file_extension) > 0:
             forbidden_ext = ForbiddenExtension.query.filter(ForbiddenExtension.extension == file_extension[1:]).first()
             if forbidden_ext is not None:

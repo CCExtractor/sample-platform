@@ -1,4 +1,5 @@
 import base64
+import os
 from importlib import reload
 from io import BytesIO
 from unittest import mock
@@ -46,17 +47,41 @@ class TestControllers(BaseTestCase):
                               buffered=True,
                               data=dict(file=test_file),
                               follow_redirects=True)
-            import os
-
-            from run import config
             self.assertEqual(response.status_code, 200)
-            temp_path = os.path.join(config.get(
-                'SAMPLE_REPOSITORY', ''), 'TempFiles', filename)
-            file_storage.assert_called_with(temp_path)
+            # The staging name must not come from the client.
+            self.assertNotIn('hello_world', file_storage.call_args.args[0])
             queued_sample = QueuedSample.query.filter(
                 QueuedSample.sha == filehash).first()
             self.assertEqual(queued_sample.filename, saved_filename)
             self.assertEqual(queued_sample.extension, '.ts')
+
+    @mock.patch('os.rename')
+    @mock.patch('mod_upload.controllers.create_hash_for_sample', return_value='hash_code')
+    @mock.patch('werkzeug.datastructures.FileStorage.save')
+    def _queue_upload(self, filename, _save, _hash, _rename):
+        """Upload a file through the form and return the queued sample."""
+        self.create_user_with_role(
+            self.user.name, self.user.email, self.user.password, Role.user)
+        with self.app.test_client() as c:
+            c.post('/account/login', data=self.create_login_form_data(
+                self.user.email, self.user.password))
+            c.post(url_for('upload.upload'), content_type='multipart/form-data',
+                   data={'file': (BytesIO(b'test file contents'), filename)})
+            return QueuedSample.query.filter(QueuedSample.sha == 'hash_code').first()
+
+    def test_upload_keeps_non_latin_name(self):
+        """Test that a non-Latin name and its extension survive the upload."""
+        queued = self._queue_upload('字幕.ts')
+        self.assertEqual((queued.original_name, queued.extension), ('字幕', '.ts'))
+
+    def test_upload_non_latin_name_without_extension(self):
+        """Test that a non-Latin name without extension is accepted."""
+        queued = self._queue_upload('字幕')
+        self.assertEqual((queued.original_name, queued.extension), ('字幕', ''))
+
+    def test_upload_rejects_unusable_name(self):
+        """Test that a name made only of dots is rejected."""
+        self.assertIsNone(self._queue_upload('...'))
 
     @mock.patch('github.Github')
     @mock.patch('requests.Session.post')
@@ -131,12 +156,13 @@ class TestControllers(BaseTestCase):
         mock_hash.return_value = filehash
         mock_magic.return_value = 'video/mp4'
         from mod_upload.controllers import upload_ftp
-        upload_ftp(g.db, '/home/1/sample1.ts')
+        upload_ftp(g.db, os.path.join('home', '1', '字幕.ts'))
         queued_sample = QueuedSample.query.filter(
             QueuedSample.sha == filehash).first()
         self.assertEqual(queued_sample.filename, 'hash_code.ts')
         self.assertEqual(queued_sample.extension, '.ts')
-        mock_shutil.assert_called_with('/home/1/sample1.ts', 'temp/TempFiles/sample1.ts')
+        self.assertEqual(queued_sample.original_name, '字幕')
+        self.assertNotIn('字幕', mock_shutil.call_args.args[1])
 
     @mock.patch('os.remove')
     @mock.patch('os.rename')

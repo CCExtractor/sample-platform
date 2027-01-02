@@ -8,13 +8,13 @@ import os
 import shutil
 import traceback
 from typing import Any
+from uuid import uuid4
 
 import magic
 import requests
 from flask import (Blueprint, flash, g, make_response, redirect,
                    render_template, request, url_for)
 from github import Auth, Github
-from werkzeug.utils import secure_filename
 
 from decorators import get_menu_entries, template_renderer
 from exceptions import QueuedSampleNotFoundException
@@ -27,6 +27,7 @@ from mod_upload.forms import (DeleteQueuedSampleForm, FinishQueuedSampleForm,
                               UploadForm)
 from mod_upload.models import (FTPCredentials, Platform, QueuedSample, Upload,
                                UploadLog)
+from utility import split_upload_name
 
 mod_upload = Blueprint('upload', __name__)
 
@@ -184,8 +185,7 @@ def upload():
     if form.validate_on_submit():
         uploaded_file = request.files[form.file.name]
         if uploaded_file:
-            filename = secure_filename(uploaded_file.filename)
-            temp_path = os.path.join(config.get('SAMPLE_REPOSITORY', ''), 'TempFiles', filename)
+            temp_path = os.path.join(config.get('SAMPLE_REPOSITORY', ''), 'TempFiles', f'web-{uuid4().hex}')
             uploaded_file.save(temp_path)
             file_hash = create_hash_for_sample(temp_path)
             if sample_already_uploaded(file_hash):
@@ -193,7 +193,7 @@ def upload():
                 form.errors['file'] = ["Sample with same hash already uploaded or queued"]
             else:
                 g.log.info("New sample added in upload queue")
-                add_sample_to_queue(file_hash, temp_path, g.user.id, g.db)
+                add_sample_to_queue(file_hash, temp_path, uploaded_file.filename, g.user.id, g.db)
                 return redirect(url_for('.index'))
     return {
         'form': form,
@@ -448,7 +448,7 @@ def sample_already_uploaded(file_hash) -> bool:
     return sample is not None or queued_sample is not None
 
 
-def add_sample_to_queue(file_hash, temp_path, user_id, db) -> None:
+def add_sample_to_queue(file_hash, temp_path, original_name, user_id, db) -> None:
     """
     Add a sample to the queue.
 
@@ -456,6 +456,8 @@ def add_sample_to_queue(file_hash, temp_path, user_id, db) -> None:
     :type file_hash: str
     :param temp_path: The current location of the file
     :type temp_path: str
+    :param original_name: The file name as sent by the uploader
+    :type original_name: str
     :param user_id: The user ID
     :type user_id: int
     :param db: The database connection
@@ -465,9 +467,7 @@ def add_sample_to_queue(file_hash, temp_path, user_id, db) -> None:
     """
     from run import config
 
-    # Fetch file name from file path
-    uploaded_file = os.path.basename(temp_path)
-    filename, file_extension = os.path.splitext(uploaded_file)
+    filename, file_extension = split_upload_name(original_name)
     queued_sample = QueuedSample(file_hash, file_extension,
                                  filename, user_id)
     final_path = os.path.join(
@@ -500,7 +500,7 @@ def upload_ftp(db, path) -> None:
         log.critical(f"Did not find a user for user_id {user_id}!")
         return
 
-    filename, uploaded_file_extension = os.path.splitext(path)
+    _, uploaded_file_extension = split_upload_name(path_parts[-1])
 
     log.debug(f"Checking if {upload_path} has a forbidden extension")
     if remove_forbidden_file(uploaded_file_extension, upload_path, user):
@@ -519,8 +519,7 @@ def upload_ftp(db, path) -> None:
         return
 
     log.debug("Moving file to temporary folder and changing permissions...")
-    filename = secure_filename(path_parts[-1])
-    intermediate_path = os.path.join(config.get('SAMPLE_REPOSITORY', ''), 'TempFiles', filename)
+    intermediate_path = os.path.join(config.get('SAMPLE_REPOSITORY', ''), 'TempFiles', f'ftp-{uuid4().hex}')
     log.debug(f"Copy {upload_path} to {intermediate_path}")
     shutil.move(upload_path, intermediate_path)
 
@@ -531,7 +530,7 @@ def upload_ftp(db, path) -> None:
         log.debug(f"Sample already exists: {intermediate_path}")
         os.remove(intermediate_path)
     else:
-        add_sample_to_queue(file_hash, intermediate_path, user.id, db)
+        add_sample_to_queue(file_hash, intermediate_path, path_parts[-1], user.id, db)
 
 
 def remove_forbidden_file(file_extension: str, file_path: str, user: User) -> bool:

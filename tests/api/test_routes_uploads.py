@@ -73,9 +73,24 @@ class TestRoutesUploads(ApiTestCase):
         self.assertIsNotNone(
             QueuedSample.query.filter(QueuedSample.sha == SHA).first())
 
+    @mock.patch('mod_api.routes.uploads.os.rename')
+    @mock.patch('mod_api.routes.uploads.open', new_callable=mock.mock_open)
+    def test_upload_keeps_a_non_latin_name(self, _open, _rename):
+        res = self._upload(self._admin('up2e'), name='字幕.ts')
+
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.json['original_name'], '字幕')
+        self.assertEqual(res.json['extension'], '.ts')
+
+    def test_upload_checks_the_extension_of_a_non_latin_name(self):
+        g.db.add(ForbiddenExtension('ts'))
+        g.db.commit()
+
+        res = self._upload(self._admin('up2f'), name='字幕.ts')
+
+        self.assertEqual(res.status_code, 403)
+
     def test_upload_rejects_an_unusable_file_name(self):
-        # secure_filename empties this one, and an empty name used to
-        # resolve to the TempFiles directory and fail on open().
         res = self._upload(self._admin('up2b'), name='...')
 
         self.assertEqual(res.status_code, 400)

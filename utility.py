@@ -2,18 +2,41 @@
 
 import hashlib
 import hmac
+import re
 from datetime import datetime, timedelta
 from functools import wraps
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from os import path
-from typing import Callable, List, Union
+from typing import Callable, List, Tuple, Union
 
 import requests
 import werkzeug
 from flask import abort, g, redirect, request, send_file
 from google.auth.exceptions import GoogleAuthError
+from werkzeug.utils import secure_filename
 
 ROOT_DIR = path.dirname(path.abspath(__file__))
+
+
+def split_upload_name(filename: str) -> Tuple[str, str]:
+    """
+    Split the name of an uploaded file into a display name and an extension.
+
+    The name keeps its original script and must not be used as a path. The
+    extension is limited to safe characters, as it becomes part of one.
+
+    :param filename: The file name as sent by the client.
+    :type filename: str
+    :return: The name and the extension (with dot), both empty if the file name is unusable.
+    :rtype: Tuple[str, str]
+    """
+    # Installations connect with MySQL's 3-byte utf8, which rejects anything outside the BMP.
+    base = re.sub('[\ud800-\udfff\U00010000-\U0010ffff]', '_', re.split(r'[\\/]', filename)[-1])
+    if not base.strip('. '):
+        return '', ''
+    name, extension = path.splitext(base)
+    extension = secure_filename(extension)
+    return (name, f'.{extension}') if extension else (base, '')
 
 
 def serve_file_download(file_name, file_folder, file_sub_folder='') -> werkzeug.wrappers.response.Response:

@@ -18,7 +18,8 @@ from mod_ci.controllers import (Workflow_builds, get_info_for_pr_comment,
 from mod_ci.models import BlockedUsers
 from mod_customized.models import CustomizedTest
 from mod_home.models import CCExtractorVersion, GeneralData
-from mod_regression.models import (RegressionTest, RegressionTestOutput,
+from mod_regression.models import (OutputType, RegressionTest,
+                                   RegressionTestOutput,
                                    RegressionTestOutputFiles)
 from mod_test.models import (Test, TestPlatform, TestProgress, TestResultFile,
                              TestStatus, TestType)
@@ -327,23 +328,13 @@ class TestControllers(BaseTestCase):
         mock_g.db.commit.assert_called_once()
         mock_create_instance.assert_called_once()
 
-    @mock.patch('mod_ci.controllers.wait_for_operation')
-    @mock.patch('mod_ci.controllers.create_instance')
-    @mock.patch('mod_ci.controllers.save_xml_to_file')
-    @mock.patch('builtins.open', new_callable=mock.mock_open())
-    @mock.patch('mod_ci.controllers.g')
-    @mock.patch('mod_ci.controllers.TestProgress')
-    @mock.patch('mod_ci.controllers.GcpInstance')
-    def test_start_test_compares_against_approved_baseline(self, mock_gcp_instance, mock_test_progress,
-                                                           mock_g, mock_open_file, mock_save_xml,
-                                                           mock_create_instance, mock_wait_for_operation):
-        """The file a test is compared against must be the approved baseline (issue #1173).
+    def _setup_and_run_start_test(self, mock_gcp_instance, mock_test_progress, mock_g,
+                                  mock_create_instance, mock_wait_for_operation):
+        """Mock the artifact download/VM creation and invoke ``start_test`` once.
 
-        It used to be the previous run's own output whenever that run had recorded a
-        mismatch, which let a behavioural change promote itself to the reference.
-        Fixture ``TestResultFile(2, 2, 2, "sample_out2", "out2")`` is exactly that case:
-        a recorded ``got`` of ``out2`` for the output whose approved baseline is
-        ``sample_out2``.
+        Shared by the ``start_test`` XML-comparison tests. Callers mutate fixtures
+        (e.g. a regression test's output type) before calling this, then assert on the
+        patched ``save_xml_to_file``.
         """
         import zipfile
 
@@ -384,6 +375,27 @@ class TestControllers(BaseTestCase):
 
         start_test(mock.ANY, self.app, mock_g.db, repository, test, mock.ANY)
 
+    @mock.patch('mod_ci.controllers.wait_for_operation')
+    @mock.patch('mod_ci.controllers.create_instance')
+    @mock.patch('mod_ci.controllers.save_xml_to_file')
+    @mock.patch('builtins.open', new_callable=mock.mock_open())
+    @mock.patch('mod_ci.controllers.g')
+    @mock.patch('mod_ci.controllers.TestProgress')
+    @mock.patch('mod_ci.controllers.GcpInstance')
+    def test_start_test_compares_against_approved_baseline(self, mock_gcp_instance, mock_test_progress,
+                                                           mock_g, mock_open_file, mock_save_xml,
+                                                           mock_create_instance, mock_wait_for_operation):
+        """The file a test is compared against must be the approved baseline (issue #1173).
+
+        It used to be the previous run's own output whenever that run had recorded a
+        mismatch, which let a behavioural change promote itself to the reference.
+        Fixture ``TestResultFile(2, 2, 2, "sample_out2", "out2")`` is exactly that case:
+        a recorded ``got`` of ``out2`` for the output whose approved baseline is
+        ``sample_out2``.
+        """
+        self._setup_and_run_start_test(mock_gcp_instance, mock_test_progress, mock_g,
+                                       mock_create_instance, mock_wait_for_operation)
+
         self.assertTrue(mock_save_xml.called, "start_test wrote no test definition XML")
 
         correct_texts = []
@@ -403,6 +415,55 @@ class TestControllers(BaseTestCase):
             RegressionTestOutput.id == 2).first().correct_extension
         self.assertNotIn(stored_got, correct_texts,
                          "a previous run's recorded output was used as the comparison target")
+
+    @mock.patch('mod_ci.controllers.wait_for_operation')
+    @mock.patch('mod_ci.controllers.create_instance')
+    @mock.patch('mod_ci.controllers.save_xml_to_file')
+    @mock.patch('builtins.open', new_callable=mock.mock_open())
+    @mock.patch('mod_ci.controllers.g')
+    @mock.patch('mod_ci.controllers.TestProgress')
+    @mock.patch('mod_ci.controllers.GcpInstance')
+    def test_start_test_cea708_entry_leads_with_bare_output_name(self, mock_gcp_instance, mock_test_progress,
+                                                                 mock_g, mock_open_file, mock_save_xml,
+                                                                 mock_create_instance, mock_wait_for_operation):
+        """A CEA-708 entry must lead with the bare sample name for the runner to use as -o.
+
+        The runner passes the first compare file as CCExtractor's ``-o`` and then looks
+        for every compare file under that exact name. A 708-only run writes no ``-o``
+        file at all, only ``<basename of -o>.p<program>.svc<service><ext>``, so leading
+        with a name that already carries the suffix asks for ``sample1.p1.svc01.srt``
+        while CCExtractor writes ``sample1.p1.svc01.p1.svc01.srt``, and the whole
+        category reports no output.
+        """
+        regression_test = RegressionTest.query.filter(RegressionTest.id == 1).first()
+        regression_test.output_type = OutputType.cea708
+        g.db.commit()
+
+        self._setup_and_run_start_test(mock_gcp_instance, mock_test_progress, mock_g,
+                                       mock_create_instance, mock_wait_for_operation)
+
+        entries = []
+        for call in mock_save_xml.call_args_list:
+            entries.extend(call.args[0].findall(f"entry[@id='{regression_test.id}']"))
+
+        self.assertTrue(entries, "the CEA-708 regression test was not written to any XML")
+
+        output_file = regression_test.output_files[0]
+        expected_base = f"{regression_test.sample.sha}{output_file.correct_extension}"
+
+        for entry in entries:
+            files = entry.find('compare').findall('file')
+            self.assertGreater(len(files), 1, "no base name was emitted ahead of the compared files")
+
+            base = files[0]
+            self.assertEqual('true', base.get('ignore'), "the base name must not be compared or uploaded")
+            self.assertEqual(expected_base, base.find('expected').text,
+                             "the runner would pass a name CCExtractor does not write to")
+            self.assertIsNotNone(base.find('correct'), "the runner requires a <correct> node on every file")
+
+            # The files actually being compared are left exactly as they were.
+            compared = [f.find('expected').text for f in files[1:]]
+            self.assertEqual([output_file.filename_expected(regression_test.sample.sha)], compared)
 
     @mock.patch('github.Github.get_repo')
     @mock.patch('mod_ci.controllers.start_test')

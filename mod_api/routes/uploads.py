@@ -22,7 +22,6 @@ from uuid import uuid4
 
 import magic
 from flask import g, request
-from werkzeug.utils import secure_filename
 
 from mod_api import mod_api
 from mod_api.middleware.auth import require_scope
@@ -38,6 +37,7 @@ from mod_home.models import CCExtractorVersion
 from mod_sample.models import (ExtraFile, ForbiddenExtension,
                                ForbiddenMimeType, Sample)
 from mod_upload.models import Platform, QueuedSample, Upload
+from utility import split_upload_name
 
 # Enough of the file for libmagic to identify it, matching the classic form.
 _SNIFF_BYTES = 1024
@@ -61,7 +61,7 @@ def _serialize(queued):
     }
 
 
-def _forbidden_reason(filename, head):
+def _forbidden_reason(extension, head):
     """
     Say why an upload is not allowed, or None when it is.
 
@@ -70,7 +70,7 @@ def _forbidden_reason(filename, head):
     extension that mime type implies. The last one catches a banned format
     renamed to get past the first.
     """
-    extension = os.path.splitext(filename)[1].lstrip('.').lower()
+    extension = extension.lstrip('.').lower()
     if extension and ForbiddenExtension.query.filter(
             ForbiddenExtension.extension == extension).first() is not None:
         return f"Files with the '{extension}' extension are not accepted."
@@ -110,10 +110,8 @@ def upload_sample():
             'Attach the media file as the "file" part of a multipart form.',
             http_status=400)
 
-    filename = secure_filename(uploaded.filename)
-    if not filename:
-        # secure_filename empties a name made only of dots, separators or
-        # whitespace, and an empty name resolves to TempFiles itself.
+    name, extension = split_upload_name(uploaded.filename)
+    if not name:
         return make_error_response(
             'validation_error', 'Unusable file name.', http_status=400)
 
@@ -125,9 +123,9 @@ def upload_sample():
 
     head = uploaded.stream.read(_SNIFF_BYTES)
     uploaded.stream.seek(0)
-    reason = _forbidden_reason(filename, head)
+    reason = _forbidden_reason(extension, head)
     if reason:
-        g.log.warning(f'user {g.api_user.id} tried to upload {filename}: '
+        g.log.warning(f'user {g.api_user.id} tried to upload {name}{extension}: '
                       f'{reason}')
         return make_error_response('forbidden', reason, http_status=403)
 
@@ -149,9 +147,7 @@ def upload_sample():
             details={'sha': sha},
             http_status=409)
 
-    extension = os.path.splitext(filename)[1]
-    queued = QueuedSample(sha, extension, os.path.splitext(filename)[0],
-                          g.api_user.id)
+    queued = QueuedSample(sha, extension, name, g.api_user.id)
     g.db.add(queued)
     g.db.commit()
 

@@ -100,3 +100,21 @@ class TestUtility(BaseTestCase):
         self.assertFalse(is_valid_signature(valid_header, payload, None))
         self.assertFalse(is_valid_signature(valid_header, payload, 12345))
         self.assertFalse(is_valid_signature(valid_header, 12345, key))
+
+    def test_split_upload_name(self):
+        """Test that names keep their script while extensions stay path-safe."""
+        from utility import split_upload_name
+
+        cases = {
+            'clip.ts': ('clip', '.ts'),
+            '字幕.ts': ('字幕', '.ts'),
+            '字幕': ('字幕', ''),
+            'clip.字幕': ('clip.字幕', ''),
+            '../../字幕.ts': ('字幕', '.ts'),
+            'C:\\videos\\字幕.ts': ('字幕', '.ts'),
+            '\U0001f600.ts': ('_', '.ts'),
+            '...': ('', ''),
+            '': ('', ''),
+        }
+        for filename, expected in cases.items():
+            self.assertEqual(split_upload_name(filename), expected, filename)

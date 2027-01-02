@@ -4,7 +4,7 @@ import os
 from operator import and_
 from typing import Any, Dict
 
-from flask import Blueprint, g, redirect, request, url_for
+from flask import Blueprint, flash, g, redirect, request, url_for
 from sqlalchemy import select
 
 from decorators import template_renderer
@@ -298,21 +298,25 @@ def edit_sample(sample_id):
         if form.validate_on_submit():
             # Store values
             upload = sample.upload
-            upload.notes = form.notes.data
-            upload.version_id = form.version.data
-            upload.platform = Platform.from_string(form.platform.data)
-            upload.parameters = form.parameters.data
-            sample.tags = list(Tag.query.filter(Tag.id.in_(form.tags.data)))
-            g.db.commit()
-            g.log.info(f"sample with id: {sample_id} updated")
-            return redirect(url_for('.sample_by_id', sample_id=sample.id))
+            if upload is None:
+                flash('This sample has no upload record, so upload metadata cannot be updated.', 'error-message')
+            else:
+                upload.notes = form.notes.data
+                upload.version_id = form.version.data
+                upload.platform = Platform.from_string(form.platform.data)
+                upload.parameters = form.parameters.data
+                sample.tags = list(Tag.query.filter(Tag.id.in_(form.tags.data)))
+                g.db.commit()
+                g.log.info(f"sample with id: {sample_id} updated")
+                return redirect(url_for('.sample_by_id', sample_id=sample.id))
 
         if not form.is_submitted():
             # Populate form with current set sample values
-            form.version.data = sample.upload.version.id
-            form.platform.data = sample.upload.platform.name
-            form.notes.data = sample.upload.notes
-            form.parameters.data = sample.upload.parameters
+            if sample.upload is not None:
+                form.version.data = sample.upload.version.id
+                form.platform.data = sample.upload.platform.name
+                form.notes.data = sample.upload.notes
+                form.parameters.data = sample.upload.parameters
             form.tags.data = [tag.id for tag in sample.tags]
 
         return {

@@ -6,7 +6,7 @@ from flask import g
 from mod_auth.models import Role
 from mod_home.models import CCExtractorVersion
 from mod_sample.media_info_parser import InvalidMediaInfoError
-from mod_sample.models import Sample, Tag
+from mod_sample.models import ExtraFile, Sample, Tag
 from tests.base import BaseTestCase
 from tests.test_auth.test_controllers import MockUser
 
@@ -228,6 +228,84 @@ class TestControllers(BaseTestCase):
             response = c.get('/sample/edit/1')
             self.assertIn("Editing sample with id 1", str(response.data))
             self.assertEqual(response.status_code, 200)
+
+    @mock.patch('mod_sample.controllers.MediaInfoFetcher')
+    def test_sample_info_without_upload_admin(self, mock_media):
+        """Check sample info page renders for an admin when upload metadata is missing."""
+        mock_media.return_value.get_media_info.return_value = None
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        sample = Sample('no_upload_admin_sha', 'ts', 'no_upload_admin.ts')
+        g.db.add(sample)
+        g.db.commit()
+        sample_id = sample.id
+        extra = ExtraFile(sample_id, 'srt', 'companion.srt')
+        g.db.add(extra)
+        g.db.commit()
+
+        with self.app.test_client() as c:
+            c.post('/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+            response = c.get(f'/sample/{sample_id}')
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'no_upload_admin_sha', response.data)
+            self.assertIn(b'no_upload_admin.ts', response.data)
+            self.assertIn(b'Upload metadata: Not available', response.data)
+            self.assertIn(b'companion.srt', response.data)
+
+    @mock.patch('mod_sample.controllers.MediaInfoFetcher')
+    def test_sample_info_without_upload_guest(self, mock_media):
+        """Check sample info page renders for a guest when upload metadata is missing."""
+        mock_media.return_value.get_media_info.return_value = None
+        sample = Sample('no_upload_guest_sha', 'ts', 'no_upload_guest.ts')
+        g.db.add(sample)
+        g.db.commit()
+        sample_id = sample.id
+        extra = ExtraFile(sample_id, 'srt', 'secret_companion.srt')
+        g.db.add(extra)
+        g.db.commit()
+
+        response = self.app.test_client().get(f'/sample/{sample_id}')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b'no_upload_guest_sha', response.data)
+        self.assertIn(b'Upload metadata: Not available', response.data)
+        self.assertNotIn(b'no_upload_guest.ts', response.data)
+        self.assertNotIn(b'secret_companion.srt', response.data)
+
+    def test_edit_sample_get_without_upload(self):
+        """Check edit sample GET renders when a sample has no upload record."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        sample = Sample('no_upload_edit_get_sha', 'ts', 'no_upload_edit_get.ts')
+        g.db.add(sample)
+        g.db.commit()
+        sample_id = sample.id
+
+        with self.app.test_client() as c:
+            c.post('/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+            response = c.get(f'/sample/edit/{sample_id}')
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(f'Editing sample with id {sample_id}'.encode(), response.data)
+            self.assertIn(b'has no upload record', response.data)
+
+    def test_edit_sample_post_without_upload(self):
+        """Check edit sample POST refuses cleanly when a sample has no upload record."""
+        self.create_user_with_role(self.user.name, self.user.email, self.user.password, Role.admin)
+        sample = Sample('no_upload_edit_post_sha', 'ts', 'no_upload_edit_post.ts')
+        tag = Tag('unattached', 'Should not be applied on rejected edit')
+        g.db.add_all([sample, tag])
+        g.db.commit()
+        sample_id = sample.id
+        tag_id = tag.id
+
+        with self.app.test_client() as c:
+            c.post('/account/login', data=self.create_login_form_data(self.user.email, self.user.password))
+            response = c.post(
+                f'/sample/edit/{sample_id}',
+                data=dict(notes='mp4', parameters='-latin1', platform='linux', version=1, tags=[tag_id], submit=True),
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(b'has no upload record', response.data)
+            refreshed = Sample.query.filter(Sample.id == sample_id).first()
+            self.assertIsNone(refreshed.upload)
+            self.assertEqual(refreshed.tags, [])
 
     def test_add_tag(self):
         """Check add tags api endpoint."""

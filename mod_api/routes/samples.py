@@ -794,7 +794,7 @@ def download_extra_file(sample_id, extra_id):
 def _get_history_failure_signature(result, result_files, status):
     if status == 'fail':
         for rf in result_files:
-            if rf.got is not None and not is_dummy_row(rf):
+            if derive_output_status(rf) == 'fail':
                 return f'diff_mismatch:output:{rf.regression_test_output_id}'
         if result.exit_code != result.expected_rc:
             return f'exit_code_mismatch:rc:{result.exit_code}'

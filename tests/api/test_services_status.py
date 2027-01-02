@@ -168,6 +168,26 @@ class TestServicesStatus(ApiTestCase):
         rf_diff = TestResultFile(1, 1, 1, 'exp', 'got')
         self.assertEqual(derive_output_status(rf_diff), 'fail')
 
+    def test_derive_output_status_pass_accepted_multiple_files_variant(self):
+        """An output matching an accepted multiple_files variant is a pass, not a fail."""
+        rf = TestResultFile(1, 1, 1, 'expected_hash', 'got_hash')
+        rto = RegressionTestOutput(1, 1, 'expected_hash', 'output.txt')
+        multi = RegressionTestMultipleFiles('got_hash', 1)
+        multi.file_hashes = 'got_hash'
+        rto.multiple_files = [multi]
+        rf.regression_test_output = rto
+        self.assertEqual(derive_output_status(rf), 'pass')
+
+    def test_derive_output_status_fail_unaccepted_multiple_files_variant(self):
+        """An output matching no accepted variant is still a fail."""
+        rf = TestResultFile(1, 1, 1, 'expected_hash', 'other_hash')
+        rto = RegressionTestOutput(1, 1, 'expected_hash', 'output.txt')
+        multi = RegressionTestMultipleFiles('got_hash', 1)
+        multi.file_hashes = 'got_hash'
+        rto.multiple_files = [multi]
+        rf.regression_test_output = rto
+        self.assertEqual(derive_output_status(rf), 'fail')
+
     def test_get_run_timestamps(self):
         ts = get_run_timestamps(self.test_obj)
         self.assertIsNone(ts['created_at'])
@@ -190,3 +210,30 @@ class TestServicesStatus(ApiTestCase):
         self.assertEqual(ts2['queued_at'], tp1.timestamp)
         self.assertEqual(ts2['started_at'], tp2.timestamp)
         self.assertEqual(ts2['completed_at'], tp3.timestamp)
+
+
+class TestHistoryFailureSignature(ApiTestCase):
+    def _accepted_variant_file(self):
+        rf = TestResultFile(1, 1, 7, 'expected_hash', 'got_hash')
+        rto = RegressionTestOutput(1, 1, 'expected_hash', 'output.txt')
+        multi = RegressionTestMultipleFiles('got_hash', 1)
+        multi.file_hashes = 'got_hash'
+        rto.multiple_files = [multi]
+        rf.regression_test_output = rto
+        return rf
+
+    def test_accepted_variant_not_reported_as_diff_mismatch(self):
+        """A passing accepted variant must not mask an exit code mismatch."""
+        from mod_api.routes.samples import _get_history_failure_signature
+
+        tr = TestResult(1, 1, 100, 1, 0)
+        rf = self._accepted_variant_file()
+        self.assertEqual(_get_history_failure_signature(tr, [rf], 'fail'), 'exit_code_mismatch:rc:1')
+
+    def test_real_diff_still_reported_as_diff_mismatch(self):
+        """A genuine mismatch is still reported as diff_mismatch."""
+        from mod_api.routes.samples import _get_history_failure_signature
+
+        tr = TestResult(1, 1, 100, 0, 0)
+        rf = TestResultFile(1, 1, 7, 'expected_hash', 'other_hash')
+        self.assertEqual(_get_history_failure_signature(tr, [rf], 'fail'), 'diff_mismatch:output:7')

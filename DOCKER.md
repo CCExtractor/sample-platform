@@ -23,9 +23,12 @@ newer than the database, and never re-seed.
 Create an administrator so you can sign in:
 
 ```sh
-docker compose exec backend \
-  python install/init_db.py "$SQLALCHEMY_DATABASE_URI" admin admin@example.com admin
+docker compose exec backend sh -c \
+  'python install/init_db.py "$SQLALCHEMY_DATABASE_URI" admin admin@example.com admin'
 ```
+
+Keep the single quotes: the variable only exists inside the container, so your
+own shell must not expand it.
 
 ## Starting from a database dump
 

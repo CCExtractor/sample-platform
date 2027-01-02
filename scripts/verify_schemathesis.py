@@ -464,6 +464,18 @@ def test_console_diff(case, auth_token):
     _call_safe(case)
 
 
+_platform_comparison_schema = _full_schema.include(
+    path="/runs/{run_id}/platform-comparison", method="GET"
+)
+
+
+@_platform_comparison_schema.parametrize()
+def test_platform_comparison(case, auth_token):
+    """GET /runs/{run_id}/platform-comparison — fuzz Linux/Windows comparison."""
+    _set_auth(case, auth_token)
+    _call_safe(case)
+
+
 # --- Errors & Logs -------------------------------------------------
 
 _errors_schema = _full_schema.include(

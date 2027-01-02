@@ -49,6 +49,29 @@ class RunSummarySchema(Schema):
     duration_ms = fields.Integer(allow_none=True)
 
 
+class PlatformDifferenceSchema(Schema):
+    """One regression test that is not identical on both platforms."""
+
+    regression_test_id = fields.Integer(required=True)
+    sample_id = fields.Integer(required=True)
+    command = fields.String(required=True)
+    verdict = fields.String(required=True)
+    status = fields.String(required=True)
+    other_status = fields.String(required=True)
+
+
+class PlatformComparisonSchema(Schema):
+    """A run compared with the other platform's run of the same commit."""
+
+    run_id = fields.Integer(required=True)
+    platform = fields.String(required=True)
+    other_run_id = fields.Integer(allow_none=True)
+    other_platform = fields.String(allow_none=True)
+    unavailable_reason = fields.String(allow_none=True)
+    counts = fields.Dict(keys=fields.String(), values=fields.Integer(), allow_none=True)
+    tests = fields.List(fields.Nested(PlatformDifferenceSchema), required=True)
+
+
 class RunCreateRequestSchema(Schema):
     """POST /runs request body."""
 

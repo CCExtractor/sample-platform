@@ -1,14 +1,7 @@
-{% macro test_list(tests) -%}
+{% macro changed_test_list(tests, newly_failing_ids) -%}
 <ul>
 {% for test in tests %}
-<li> ccextractor {{ test.command }} <a href="{{ url_for('sample.sample_by_id', sample_id=test.sample.id, _external=True) }}">{{ test.sample.sha[:10] }}...</a></li>
-{% endfor %}
-</ul>
-{%- endmacro %}
-{% macro baseline_test_list(tests, newly_failing_ids) -%}
-<ul>
-{% for test in tests %}
-<li> ccextractor {{ test.command }} <a href="{{ url_for('sample.sample_by_id', sample_id=test.sample.id, _external=True) }}">{{ test.sample.sha[:10] }}...</a>{% if test.id in newly_failing_ids %} - currently failing against its established baseline{% endif %}</li>
+<li> ccextractor {{ test.command }} <a href="{{ url_for('sample.sample_by_id', sample_id=test.sample.id, _external=True) }}">{{ test.sample.sha[:10] }}...</a>{% if test.id in newly_failing_ids %} - newly failing against its established baseline{% endif %}</li>
 {% endfor %}
 </ul>
 {%- endmacro %}
@@ -42,7 +35,6 @@
 
 {% if comment_info.failed_tests | length %}
 <b>{{ comment_info.failed_tests | length }} tests do not match the approved output.</b> That is the pass/fail verdict. Whether this branch caused it is a separate question, answered below.
-{{ test_list(comment_info.failed_tests) }}
 {% endif %}
 
 <hr>
@@ -51,19 +43,16 @@
 <li>{{ comment_info.established_tests | length }} established</li>
 <li>{{ comment_info.never_worked_tests | length }} never worked</li>
 <li>{{ comment_info.unknown_baseline_tests | length }} unknown</li>
+<li>{{ comment_info.newly_failing_tests | length }} established tests newly failing vs master</li>
 </ul>
 {% set newly_failing_ids = comment_info.newly_failing_tests | map(attribute='id') | list %}
-{% if comment_info.established_tests | length %}
-Established:
-{{ baseline_test_list(comment_info.established_tests, newly_failing_ids) }}
+{% if comment_info.newly_failing_tests %}
+Newly failing established tests vs master:
+{% set newly_failing_to_show = comment_info.newly_failing_tests[:20] %}
+{{ changed_test_list(newly_failing_to_show, newly_failing_ids) }}
+{% if comment_info.newly_failing_tests | length > newly_failing_to_show | length %}
+{{ comment_info.newly_failing_tests | length - newly_failing_to_show | length }} additional newly failing tests are not listed.
 {% endif %}
-{% if comment_info.never_worked_tests | length %}
-Never worked:
-{{ test_list(comment_info.never_worked_tests) }}
-{% endif %}
-{% if comment_info.unknown_baseline_tests | length %}
-Unknown historical status:
-{{ test_list(comment_info.unknown_baseline_tests) }}
 {% endif %}
 
 {% for comparison in comment_info.comparisons %}
@@ -83,18 +72,6 @@ Unknown historical status:
 <li><b>{{ comparison.counts.no_reference }}</b> have no result in that run</li>
 {% endif %}
 </ul>
-{% if comparison.tests.broken_here | length %}
-Pass there, fail here:
-{{ test_list(comparison.tests.broken_here) }}
-{% endif %}
-{% if comparison.tests.failing_differently | length %}
-Fail on both but produce different output — behaviour moved even though the verdict did not:
-{{ test_list(comparison.tests.failing_differently) }}
-{% endif %}
-{% if comparison.tests.fixed_here | length %}
-Fail there, pass here:
-{{ test_list(comparison.tests.fixed_here) }}
-{% endif %}
 {% endif %}
 {% endfor %}
 <br>
@@ -102,14 +79,20 @@ Fail there, pass here:
 
 {% if changed.reference is none %}
 {% if comment_info.failed_tests | length %}
-{{ comment_info.failed_tests | length }} tests do not match the approved output. There is no completed run to compare against, so this report cannot say whether this branch caused them — treat the list above as unattributed.
+{{ comment_info.failed_tests | length }} tests do not match the approved output. There is no completed run to compare against, so this report cannot say whether this branch caused them.
 {% else %}
 All tests passed: every output matched the approved file.
 {% endif %}
 {% elif changed.here | length %}
-This branch changes the behaviour of {{ changed.here | length }} test(s) relative to {{ changed.reference.label }}. Those are the ones worth looking at; anything else in the list fails the same way on both sides.
+This branch changes the behaviour of {{ changed.here | length }} test(s) relative to {{ changed.reference.label }}. Those are the tests worth looking at; remaining failures did not move or have no result in that reference.
 {% elif comment_info.failed_tests | length %}
-No test changes behaviour relative to {{ changed.reference.label }}: every failure above fails there too, byte for byte. The approved output for those tests is out of date, which is a baseline to review rather than a regression in this branch.
+No behaviour changes were found relative to {{ changed.reference.label }}.
+{% if changed.reference.counts.no_reference %}
+{{ changed.reference.counts.no_reference }} test(s) have no result in that reference, so any such failures remain unattributed.
+{% endif %}
+{% if changed.reference.counts.failing_identically %}
+{{ changed.reference.counts.failing_identically }} tests fail there byte for byte too. Their approved output is out of date, which is a baseline to review rather than a regression in this branch.
+{% endif %}
 {% else %}
 All tests passed: every output matched the approved file.
 {% endif %}

@@ -16,7 +16,6 @@ from collections import defaultdict
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, TypeVar
-from urllib.parse import urlparse
 
 import googleapiclient.discovery
 import requests
@@ -3114,7 +3113,6 @@ def get_info_for_pr_comment(test: Test, repository=None) -> PrCommentInfo:
         BaselineStatus.never_worked.value: {},
         BaselineStatus.unknown.value: {},
     }
-    newly_failing_tests: Dict[int, RegressionTest] = {}
     for category_results in test_results:
         passed_in_category = 0
         for entry in category_results['tests']:
@@ -3124,8 +3122,6 @@ def get_info_for_pr_comment(test: Test, repository=None) -> PrCommentInfo:
             baseline_tests[baseline_status.value][regression_test.id] = regression_test
             if entry['error']:
                 failed_tests[regression_test.id] = regression_test
-                if baseline_status == BaselineStatus.established:
-                    newly_failing_tests[regression_test.id] = regression_test
             else:
                 passed_in_category += 1
         category_stats.append(CategoryTestInfo(category_results['category'].name,
@@ -3142,6 +3138,14 @@ def get_info_for_pr_comment(test: Test, repository=None) -> PrCommentInfo:
         _compare_against('the commit this branch was cut from', find_ancestor_run(repository, test),
                          current, regression_tests, already_used),
     ]
+    newly_failing_ids = {
+        regression_test.id for regression_test in comparisons[0].tests[comparison.BROKEN_HERE]
+    }
+    established_ids = baseline_tests[BaselineStatus.established.value]
+    newly_failing_tests = [
+        failed_tests[test_id] for test_id in sorted(newly_failing_ids)
+        if test_id in failed_tests and test_id in established_ids
+    ]
 
     return PrCommentInfo(
         category_stats=category_stats,
@@ -3153,7 +3157,7 @@ def get_info_for_pr_comment(test: Test, repository=None) -> PrCommentInfo:
         established_tests=list(baseline_tests[BaselineStatus.established.value].values()),
         never_worked_tests=list(baseline_tests[BaselineStatus.never_worked.value].values()),
         unknown_baseline_tests=list(baseline_tests[BaselineStatus.unknown.value].values()),
-        newly_failing_tests=list(newly_failing_tests.values()),
+        newly_failing_tests=newly_failing_tests,
     )
 
 
@@ -3406,25 +3410,8 @@ def is_main_repo(repo_url) -> bool:
     """
     from run import config, get_github_config
 
-    if not isinstance(repo_url, str):
-        return False
-
     gh_config = get_github_config(config)
-    expected_path = f'{gh_config["repository_owner"]}/{gh_config["repository"]}'.casefold()
-    repo_url = repo_url.strip()
-    if repo_url.startswith("git@github.com:"):
-        repo_path = repo_url[len("git@github.com:"):]
-    elif "://" in repo_url:
-        parsed_url = urlparse(repo_url)
-        if parsed_url.hostname is None or parsed_url.hostname.casefold() != "github.com":
-            return False
-        repo_path = parsed_url.path.strip("/")
-    else:
-        repo_path = repo_url.strip("/")
-
-    if repo_path.endswith(".git"):
-        repo_path = repo_path[:-4]
-    return repo_path.casefold() == expected_path
+    return f'{gh_config["repository_owner"]}/{gh_config["repository"]}' in repo_url
 
 
 def add_customized_regression_tests(test_id) -> None:

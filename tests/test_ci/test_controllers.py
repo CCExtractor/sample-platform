@@ -558,8 +558,8 @@ class TestControllers(BaseTestCase):
         pull_request.get_issue_comments.assert_called_with()
         args, kwargs = pull_request.create_issue_comment.call_args
         message = kwargs['body']
-        if regression_test.command not in message:
-            assert False, "Message not Correct"
+        self.assertIn('1 tests do not match the approved output.', message)
+        self.assertNotIn(regression_test.command, message)
 
     @mock.patch('mod_ci.controllers.get_info_for_pr_comment')
     @mock.patch('mod_ci.controllers.Github')

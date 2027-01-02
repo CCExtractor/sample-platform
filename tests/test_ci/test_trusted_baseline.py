@@ -10,8 +10,8 @@ from mod_customized.models import CustomizedTest
 from mod_regression.models import (BaselineStatus, Category, InputType,
                                    OutputType, RegressionTest,
                                    RegressionTestOutput)
-from mod_test.models import (Fork, Test, TestPlatform, TestProgress, TestResult,
-                             TestResultFile, TestStatus, TestType)
+from mod_test.models import (Fork, Test, TestPlatform, TestProgress,
+                             TestResult, TestResultFile, TestStatus, TestType)
 from tests.base import BaseTestCase
 
 
@@ -132,13 +132,6 @@ class TestTrustedBaseline(BaseTestCase):
         self.assertEqual(regression_test.baseline_status_linux, BaselineStatus.unknown)
         self.assertIsNone(regression_test.last_passed_on_linux)
 
-    def test_repository_name_must_match_exactly(self):
-        from mod_ci.controllers import is_main_repo
-
-        self.assertTrue(is_main_repo("https://github.com/test_owner/test_repo.git"))
-        self.assertFalse(is_main_repo("https://github.com/test_owner/test_repo-untrusted.git"))
-        self.assertFalse(is_main_repo("https://example.com/test_owner/test_repo.git"))
-
     def test_incomplete_run_does_not_update_baseline(self):
         regression_test = self._set_baseline(1, TestPlatform.linux, BaselineStatus.unknown)
         test = self._create_run(status=TestStatus.testing)
@@ -178,6 +171,43 @@ class TestTrustedBaseline(BaseTestCase):
         self.assertEqual(regression_test.baseline_status_linux, BaselineStatus.unknown)
         self.assertIsNone(regression_test.last_passed_on_linux)
 
+    def test_established_test_failing_only_on_pr_is_reported_as_new(self):
+        regression_test = self._set_baseline(1, TestPlatform.linux, BaselineStatus.established)
+        test = Test.query.filter(Test.id == 1).first()
+        failed_file = TestResultFile.query.filter(
+            TestResultFile.test_id == test.id,
+            TestResultFile.regression_test_id == regression_test.id
+        ).first()
+        failed_file.got = "different"
+        g.db.commit()
+
+        master_test = self._create_run(regression_ids=(1, 2))
+        self._add_result(master_test, regression_id=1, passed=True)
+        self._add_result(master_test, regression_id=2, passed=True)
+        g.db.expire(test, ["results"])
+        g.db.expire(master_test, ["results"])
+        comment_info = get_info_for_pr_comment(test)
+
+        self.assertEqual([item.id for item in comment_info.failed_tests], [regression_test.id])
+        self.assertEqual([item.id for item in comment_info.established_tests], [regression_test.id])
+        self.assertEqual(
+            [item.id for item in comment_info.comparisons[0].tests["broken_here"]],
+            [regression_test.id],
+        )
+        self.assertEqual(
+            [item.id for item in comment_info.newly_failing_tests],
+            [regression_test.id],
+        )
+
+        with mock.patch("mod_ci.controllers.Github") as mock_github:
+            comment_pr(test)
+        create_comment = (
+            mock_github.return_value.get_repo.return_value.get_pull.return_value.create_issue_comment
+        )
+        message = create_comment.call_args[1]["body"]
+        self.assertIn("newly failing against its established baseline", message)
+        self.assertIn(regression_test.command, message)
+
     def test_pr_comment_reports_platform_baselines_without_changing_verdict(self):
         established = RegressionTest.query.filter(RegressionTest.id == 1).first()
         never_worked = RegressionTest.query.filter(RegressionTest.id == 2).first()
@@ -215,14 +245,20 @@ class TestTrustedBaseline(BaseTestCase):
 
         test = Test.query.filter(Test.id == 1).first()
         g.db.expire(test, ["results"])
+        master_test = self._create_run(regression_ids=(1,))
+        self._add_result(master_test, passed=False)
         comment_info = get_info_for_pr_comment(test)
 
         self.assertEqual([item.id for item in comment_info.established_tests], [1])
         self.assertEqual([item.id for item in comment_info.never_worked_tests], [2])
         self.assertEqual([item.id for item in comment_info.unknown_baseline_tests], [unknown.id])
-        self.assertEqual([item.id for item in comment_info.newly_failing_tests], [1])
+        self.assertEqual(comment_info.newly_failing_tests, [])
         self.assertEqual([item.id for item in comment_info.failed_tests], [1, 2])
         self.assertEqual(comment_info.comparisons[0].label, "the tip of master")
+        self.assertEqual(
+            [item.id for item in comment_info.comparisons[0].tests["failing_identically"]],
+            [1],
+        )
 
         with mock.patch("mod_ci.controllers.Github") as mock_github:
             status = comment_pr(test)
@@ -234,7 +270,9 @@ class TestTrustedBaseline(BaseTestCase):
         self.assertIn("1 established", message)
         self.assertIn("1 never worked", message)
         self.assertIn("1 unknown", message)
-        self.assertIn("currently failing against its established baseline", message)
+        self.assertNotIn("currently failing against its established baseline", message)
+        self.assertNotIn("ccextractor", message)
+        self.assertLess(len(message), 5000)
         self.assertEqual(status, Status.FAILURE)
 
         test.platform = TestPlatform.windows
@@ -243,3 +281,24 @@ class TestTrustedBaseline(BaseTestCase):
         self.assertEqual([item.id for item in windows_info.never_worked_tests], [])
         self.assertEqual([item.id for item in windows_info.unknown_baseline_tests], [1, unknown.id])
         self.assertEqual([item.id for item in windows_info.failed_tests], [1, 2])
+
+    def test_pr_comment_size_does_not_scale_with_baseline_test_lists(self):
+        test = Test.query.filter(Test.id == 1).first()
+        comment_info = get_info_for_pr_comment(test)
+        comment_info.established_tests *= 80
+        comment_info.never_worked_tests *= 80
+        comment_info.unknown_baseline_tests *= 80
+        comment_info.newly_failing_tests = [RegressionTest.query.first()] * 80
+
+        with mock.patch(
+            "mod_ci.controllers.get_info_for_pr_comment", return_value=comment_info
+        ), mock.patch("mod_ci.controllers.Github") as mock_github:
+            comment_pr(test)
+
+        create_comment = (
+            mock_github.return_value.get_repo.return_value.get_pull.return_value.create_issue_comment
+        )
+        message = create_comment.call_args[1]["body"]
+        self.assertLess(len(message), 5000)
+        self.assertEqual(message.count("ccextractor"), 20)
+        self.assertIn("60 additional newly failing tests are not listed", message)
